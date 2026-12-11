@@ -16,7 +16,37 @@ v2 的做法：
 
 ## 第一次配置（三条路径）
 
-### 路径一：浏览器引导登录（需要宿主提供页面自动化）
+三条路径按**可靠性**排序，不是按省事程度。第一条是唯一被全程实测跑通的；第二条更省事，但有一个前提无法事先确认。
+
+### 路径一：保存你已有的 session（已实测跑通，推荐）
+
+1. 浏览器打开 <https://loomy.xunfei.cn/web/login>，用手机号 + 短信验证码**你自己**登录。
+2. 按 `F12` → **Application**（Chrome/Edge）或 **Storage**（Firefox）。
+3. 左侧 **Local Storage** → 选中 `https://loomy.xunfei.cn`。
+4. 右侧找到登录态那一项，双击值复制（键名由 Loomy 自己决定，见下方说明）。
+
+然后任选一种方式保存，**推荐第一种**：
+
+```bash
+# ① 终端里直接跑，按提示粘贴 —— 唯一「输入不回显」的方式（getpass）
+python3 bin/run.py save-session
+
+# ② 先存到文件，再从文件读（长期使用最省事）
+python3 bin/run.py save-session --session-file ~/my-loomy-session.txt
+
+# ③ 通过管道传入（cat … | …）：不进入 shell 历史
+cat ~/my-loomy-session.txt | python3 bin/run.py save-session --session-stdin
+```
+
+- 第 ① 种是唯一不会把值留在屏幕上的方式：提示「请粘贴 session 后回车（输入不回显）」时你看不到任何字符，这是正常的。
+- 第 ③ 种只是**不进入 shell 历史**；如果你在终端里手打再管道，终端照样回显。
+- 文件里可以是裸 session 值，也可以是含 `session` 字段的 JSON。
+
+✅ 检查点：输出 `已把 session 保存到：.../session.json（文件权限 0600）` + 3 行明文凭证警告。
+
+> 手动步骤里**不要**把值截图发到任何对话里。
+
+### 路径二：`login` 浏览器引导登录（省事，但有前提）
 
 ```bash
 python3 bin/run.py login
@@ -29,33 +59,26 @@ python3 bin/run.py login
 
 ✅ 检查点：输出 `已把 session 保存到：.../session.json（文件权限 0600）` + 3 行明文凭证警告。
 
-**第一次通常会先返回 `session_key_not_found`**，只列出 localStorage 的 **key 名**（不含任何值）：
+**这条路径有一个无法事先确认的前提**：它假定 Loomy 把登录态写在 **localStorage** 里。如果实际写在 cookie 或 IndexedDB，`login` 就取不到——此时它会返回 `session_key_not_found`，只列出 localStorage 的 **key 名**（不含任何值）：
 
 ```bash
-python3 bin/run.py login --session-key session     # 用上一步里正确的 key 名
+python3 bin/run.py login --session-key <把上一步列出的键名贴这里> --confirm-login-done
 ```
 
-> 只按你指定的 key 名精确读取。技能不会遍历取值、不会猜 key、不轮询登录状态。
+> 键名由 Loomy 自己决定，本项目不预设。**未登录时通常只有 `loomy.device.fingerprint`**（那是设备指纹，不是登录态）；已登录后才可能出现真正的登录态键。
+>
+> **多次返回 `session_key_not_found` 就直接走路径一**，不要再猜键名。只按你指定的键名精确读取，技能不会遍历取值、不会猜键、不轮询登录状态。
 
-### 路径二：保存你已有的 session（无浏览器能力时的通用路径）
+### 路径三：`--session-file` 长期使用（不落盘到配置目录）
+
+如果你不想把 session 存进 `~/.config`，可以让每次 `checkin` 直接从你的文件读：
 
 ```bash
-python3 bin/run.py save-session --session-file ~/my-loomy-session.txt
-# 或从 stdin 管道传入（不回显、不进 shell 历史）
-cat ~/my-loomy-session.txt | python3 bin/run.py save-session --session-stdin
+python3 bin/run.py checkin --session-file ~/my-loomy-session.txt --dry-run
+python3 bin/run.py checkin --session-file ~/my-loomy-session.txt
 ```
 
-文件里可以是裸 session 值，也可以是含 `session` 字段的 JSON。
-
-### 路径三：手动复制（最通用，兜底）
-
-1. 浏览器打开 <https://loomy.xunfei.cn/web/login>，用手机号 + 短信验证码**你自己**登录。
-2. 按 `F12` → **Application**（Chrome/Edge）或 **Storage**（Firefox）。
-3. 左侧 **Local Storage** → 选中 `https://loomy.xunfei.cn`。
-4. 右侧找到 `session`（或同名 token 键），双击值复制。
-5. `cat ~/my-loomy-session.txt | python3 bin/run.py save-session --session-stdin`，或用 `--session-file`。
-
-> 手动步骤里**不要**把值截图发到任何对话里。
+文件权限请自行保证（`chmod 600`）；技能读取时会检查属主，权限过宽会告警并收紧。
 
 ### 确认能识别
 
@@ -63,7 +86,9 @@ cat ~/my-loomy-session.txt | python3 bin/run.py save-session --session-stdin
 python3 bin/run.py status
 ```
 
-✅ 检查点：`登录态：可用（来源：local session file）`。
+✅ 检查点：`登录态：已保存（有效性未验证，来源：local session file）`。
+
+刻意不说「可用」：`status` 只检查本地是否存了值、格式是否像 session（长度 ≥ 8、无空白），**无法验证它是否还有效**。唯一能证明 session 真的能用的，是 `checkin` 返回 `checked_in`。
 
 ## 日常使用
 
@@ -112,8 +137,9 @@ python3 bin/run.py doctor                 # 环境自检（含浏览器引导登
 |---|---|
 | `status` / `checkin` / `doctor` / `login` / `save-session` | 子命令，默认 `status` |
 | `--json` | 输出机器可读 JSON（必含 `unofficial_api: true` 与 `disclaimer`） |
+| `save-session`（不带参数） | 在终端里交互提示一次，用 `getpass` 读入 —— **输入不回显**，推荐方式 |
 | `--session-file <路径>` | 从你自己保存的文件读 session（**长期使用推荐**） |
-| `--session-stdin` | 从 stdin 读一行 session：**粘贴内容不回显、不进入 shell 历史**（推荐） |
+| `--session-stdin` | 从 stdin 读一行 session。**通过管道传入（`cat 文件 \| …`）不进 shell 历史**；在终端里直接手打仍会被终端回显。要真正不回显，用 `save-session` 不带参数（走 `getpass`） |
 | `--session <值>` | **仅临时排查用**：值会进入 shell 历史、agent 命令回显与进程列表；长期请用 `--session-file` / `save-session --session-stdin` |
 | `--session-key <键名>` | `login`：要读取的 localStorage 键名（见 `session_key_not_found` 报出的 key 名列表） |
 | `--confirm-login-done` | `login`：声明用户已明确表示完成登录；仅在用户这样说之后才可加 |
@@ -133,6 +159,7 @@ python3 bin/run.py doctor                 # 环境自检（含浏览器引导登
 | 2 | `session_expired` | 重新登录并更新 session |
 | 2 | `session_key_not_found` | 用 `--session-key <键名>` 重跑，或手动复制 |
 | 2 | `login_flow_unavailable` | 宿主无页面自动化，改用 `save-session` |
+| 2 | `login_confirmation_required` | **等用户动作，不是参数错误**：登录页已打开，用户确认已登录后加 `--confirm-login-done` 重跑，或走路径一 |
 | 3 | `network_error` | 报告未确认，不自动重放 |
 | 4 | `rate_limited` / `service_rejected` / `daily_attempt_limit` | 停止，明日再试或人工排查 |
 | 5 | `unknown_result` | 到官方客户端核实 |
@@ -145,7 +172,7 @@ python3 bin/run.py doctor                 # 环境自检（含浏览器引导登
 - `session.json` 只存 `session`、可选 `label`、`saved_at`、可选 `expire_hint`（仅用于提前提醒）。不存手机号、uid、cookie、验证码、原始响应，也不存完整的 Authorization 头（只存裸 session，请求时才拼头）。
 - 本技能**不自己实现加密**，也不会向你索要解密密码。需要磁盘级保护请依赖 FileVault / BitLocker / LUKS。
 - 不要把 session 文件放进 iCloud/OneDrive/坚果云等同步目录，不要提交到代码仓库。
-- `--session` 与 `LOOMY_SESSION` 都会外泄（shell 历史 / 进程环境 / `ps e` / 调度日志），**仅作临时使用**。长期请用 `--session-file`、`--session-stdin` 或 `login` 落盘 0600。
+- `--session` 与 `LOOMY_SESSION` 都会外泄（shell 历史 / 进程环境 / `ps e` / 调度日志），**仅作临时使用**。长期请用 `--session-file`、`save-session`（不带参数走 `getpass`，输入不回显）或 `login` 落盘 0600。
 - **本技能不读 cookie**：宿主对通过 CDP 读 cookie 的调用设有安全闸门，本技能遵守该策略，不换 CDP 域、不 hook 页面 fetch/XHR/WebSocket、不读磁盘 cookie 库；也不读 `Login Data` / `History` / `Web Data` / `Bookmarks`，不解 Keychain / DPAPI / libsecret。
 - 怀疑泄露：立刻到 <https://loomy.xunfei.cn/web/login> 重新登录，旧 session 会失效；然后重新保存覆盖本地文件。
 - 输出从不包含 session 的任何片段（包括长度与前 4 位）、cookie、手机号、用户 ID 或原始响应。
@@ -181,7 +208,7 @@ python3 bin/run.py doctor                 # 环境自检（含浏览器引导登
 python3 -m unittest discover -s tests
 ```
 
-96 项测试全部离线：本地 `http.server` mock + 假 `ego-browser`。覆盖成功/重复/鉴权失效/限流/5xx/未知响应/超时、默认发请求、废弃参数兼容、`--dry-run` 零请求、每日尝试上限 3 次、ack 版本化重展示、`--json` 必含字段、末行固定提示、凭证零泄露（含长度与前 4 位）、文件 0600、`login` 三种结局（`login_flow_unavailable` / `session_key_not_found` / `session_saved`）、`save-session` 全路径、`login` 不发签到请求、页面脚本零 cookie 调用。
+120 项测试全部离线：本地 `http.server` mock + 假 `ego-browser`。覆盖成功/重复/鉴权失效/限流/5xx/未知响应/超时、默认发请求、废弃参数兼容、`--dry-run` 零请求、每日尝试上限 3 次、单一 `attempts_today` 计数（与本地账本一致）、ack 版本化重展示、`--json` 必含字段、末行固定提示、凭证零泄露（含长度与前 4 位）、文件 0600、`login` 四种结局（`login_flow_unavailable` / `login_confirmation_required` / `session_key_not_found` / `session_saved`）、`login` 不发签到请求、页面脚本零 cookie 调用、任务空间回收（`space.finish({ keep: [] })` 且 `open` 相位不回收）、中断后残留空间可被下次运行回收、`status` 不声称 session 可用、`save-session` 全路径（含「无参数不读 stdin」）。
 
 **测试不会访问真实 Loomy 接口，也不会打开任何真实浏览器**：夹具把请求钉在 `127.0.0.1`，对任何非本机主机直接抛错；`ego-browser` 由假脚本替代。
 
@@ -222,6 +249,7 @@ loomy-daily-checkin/
 | `~/.config/loomy-daily-checkin/ack.json` | 免责声明版本确认 |
 | `~/.cache/loomy-daily-checkin/last-success.json` | 当日成功标记（只存日期） |
 | `~/.cache/loomy-daily-checkin/daily-attempts.json` | 当日尝试计数 |
+| `~/.cache/loomy-daily-checkin/pending-login.json` | 未确认登录留下的 ego 运行时 id（只含随机 id 与时间，供下次回收） |
 
 ## 许可
 

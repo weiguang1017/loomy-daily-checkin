@@ -98,6 +98,7 @@ STATUS_EXIT = {
     "session_expired": EXIT_LOGIN,
     "session_key_not_found": EXIT_LOGIN,
     "login_flow_unavailable": EXIT_LOGIN,
+    "login_confirmation_required": EXIT_LOGIN,
     "network_error": EXIT_NETWORK,
     "rate_limited": EXIT_REJECTED,
     "service_rejected": EXIT_REJECTED,
@@ -603,6 +604,52 @@ def new_runtime_id() -> str:
     return "%s-%s" % (BROWSER_SESSION_ID, os.urandom(4).hex())
 
 
+def _pending_login_path() -> Path:
+    return state_dir() / "pending-login.json"
+
+
+def remember_pending_runtime(runtime_id: str) -> None:
+    """Record the runtime a not-yet-confirmed login is holding open.
+
+    ``open`` deliberately keeps the page alive so the user can log in, which
+    means an aborted run would otherwise leave an ego TaskSpace registered
+    forever. The record holds nothing but a random session id and a timestamp.
+    """
+    try:
+        secure_write_json(_pending_login_path(),
+                          {"runtime_id": runtime_id, "opened_at": _now_iso()})
+    except (OSError, ValueError):
+        pass
+
+
+def forget_pending_runtime() -> None:
+    try:
+        _pending_login_path().unlink()
+    except (OSError, ValueError):
+        pass
+
+
+def reclaim_pending_runtime() -> bool:
+    """Best-effort cleanup of a TaskSpace left by an aborted `login`.
+
+    Called before a new attempt starts, so the leftover page is closed and its
+    space released. Returns True when something was reclaimed. Any failure is
+    swallowed: cleanup must never block a login.
+    """
+    try:
+        raw = _pending_login_path().read_text(encoding="utf-8")
+        data = json.loads(raw[:4096])
+    except (OSError, ValueError):
+        return False
+    runtime_id = data.get("runtime_id") if isinstance(data, dict) else None
+    if not isinstance(runtime_id, str) or not runtime_id.startswith(BROWSER_SESSION_ID + "-"):
+        forget_pending_runtime()
+        return False
+    _run_phase("close", None, runtime_id)
+    forget_pending_runtime()
+    return True
+
+
 def start_browser_login(runtime_id: Optional[str] = None) -> Dict[str, Any]:
     """Phase 1: open the official login page and keep the runtime alive."""
     return _run_phase("open", None, runtime_id)
@@ -810,7 +857,19 @@ def _emit(result: Dict[str, Any], as_json: bool, lines: List[str]) -> None:
 
 
 def _session_line(available: bool, source: str) -> str:
-    return "登录态：%s" % (("可用（来源：%s）" % source) if available else "未找到")
+    """Never claim the session *works* — only that a value is stored.
+
+    ``_valid_session`` can only check shape (length, no whitespace). A stored
+    string that looks fine may still be expired or revoked, so the only honest
+    statement is "stored, not verified"; the sole proof is ``checkin`` answering
+    ``checked_in``.
+    """
+    if not available:
+        return "登录态：未找到"
+    return "登录态：已保存（有效性未验证，来源：%s）" % source
+
+
+SESSION_VALIDITY_NOTE = "登录态是否真正生效，只有 checkin 返回 checked_in 才算确认。"
 
 
 # --------------------------------------------------------------------------
@@ -829,11 +888,12 @@ def cmd_status(as_json: bool) -> int:
         "client": client,
         "session_available": bool(token),
         "session_source": source if token else "none",
+        "session_validity": "unverified" if token else "none",
         "browser_login_available": browser_runner_available(),
         "disclaimer_ack_version": read_ack().get("disclaimer_version"),
         "disclaimer_version_current": DISCLAIMER_VERSION,
         "checked_in_today_locally": marker.get("date") == today,
-        "daily_attempts_today": attempts,
+        "attempts_today": attempts,
         "daily_attempt_limit": MAX_DAILY_ATTEMPTS,
         "config_dir": str(config_dir()),
         "state_dir": str(state_dir()),
@@ -851,7 +911,7 @@ def cmd_status(as_json: bool) -> int:
         "今日已成功处理（本地记录）：%s" % ("是" if marker.get("date") == today else "否"),
         "今日网络尝试：%d / %d" % (attempts, MAX_DAILY_ATTEMPTS),
         "网络请求：未发送",
-    ])
+    ] + ([SESSION_VALIDITY_NOTE] if token else []))
     return EXIT_OK
 
 
@@ -864,13 +924,18 @@ def cmd_checkin(as_json: bool, session_arg: Optional[str], session_file: Optiona
     already = marker.get("date") == today
     attempts = read_attempts(today)
 
+    # Single counter field, by design: `attempts_today` means "network attempts
+    # already recorded for today". Before a request it is the pre-request
+    # snapshot (dry-run / no-session / limit-reached paths); after one it is
+    # overwritten with the post-request value. Two fields with the same meaning
+    # would let an integrator read the stale one and be off by exactly one.
     base: Dict[str, Any] = {
         "version": SKILL_VERSION,
         "date": today,
         "session_available": bool(token),
         "session_source": source if token else "none",
         "already_processed_today": already,
-        "daily_attempts_today": attempts,
+        "attempts_today": attempts,
         "daily_attempt_limit": MAX_DAILY_ATTEMPTS,
         "force": bool(force),
     }
@@ -1023,10 +1088,15 @@ def cmd_login(as_json: bool, session_key: Optional[str], confirmed: bool) -> int
     if not browser_runner_available():
         return _login_unavailable(as_json)
 
+    # 上一次没有确认就退出时会留下一个打开着的页面；先收掉再开新的，
+    # 否则每中断一次就残留一个 ego 任务空间。
+    reclaim_pending_runtime()
+
     runtime_id = new_runtime_id()
     opened = start_browser_login(runtime_id)
     if not opened.get("ok"):
         _run_phase("close", None, runtime_id)
+        forget_pending_runtime()
         return _login_unavailable(as_json, str(opened.get("reason") or "unknown"))
 
     prompt_lines = [
@@ -1044,21 +1114,29 @@ def cmd_login(as_json: bool, session_key: Optional[str], confirmed: bool) -> int
             except (OSError, ValueError):
                 pass
         else:
+            # 这不是参数写错，而是"等用户动作"：用 exit 2 表达，别让 agent 把它
+            # 当成 config_error 反复调参重试。页面故意留着不关，用户还能继续登录。
+            remember_pending_runtime(runtime_id)
             result = {
-                "status": "config_error",
+                "status": "login_confirmation_required",
+                "network_request_sent": False,
+                "session_key_provided": bool(session_key),
                 "message": (
-                    "登录页已打开，但需要用户显式确认已登录后才读取登录态。当前不是交互终端："
+                    "登录页已打开，但读取登录态前需要用户显式确认。当前不是交互终端："
                     "请在用户明确说已登录后加 --confirm-login-done 重跑，"
-                    "或直接在浏览器里按 README 手动复制。"
+                    "或直接在浏览器里按 README 手动复制（F12 → Application → Local Storage）。"
+                    "这不是参数错误，不需要改其他参数。"
                 ),
             }
             _emit(result, as_json, [
-                "登录页已打开；读取登录态前需要用户显式确认。",
+                "登录页已打开；读取登录态前需要用户显式确认（未读取任何内容）。",
                 "当前不是交互终端：请在用户明确说已登录后加 --confirm-login-done 重跑。",
+                "这不是参数错误；也可以直接手动复制（F12 → Application → Local Storage）。",
             ])
-            return EXIT_USAGE
+            return EXIT_LOGIN
 
     outcome = finish_browser_login(session_key, runtime_id)
+    forget_pending_runtime()
     if not outcome.get("ok"):
         reason = str(outcome.get("reason") or "key_not_found")
         if reason in ("runner_missing", "sdk_missing", "runner_failed"):

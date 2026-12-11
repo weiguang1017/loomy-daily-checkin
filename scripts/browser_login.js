@@ -12,7 +12,12 @@
  * 三个相位，共用同一个 `--session` 运行时：
  *   open   打开官方网页版登录页，立即返回；用户在页面里自己登录
  *   read   用户确认登录后，读取页面自身 localStorage 中指定键的值
- *   close  关闭本次页面（尽力而为）
+ *   close  关闭本次页面并回收任务空间（尽力而为）
+ *
+ * 资源回收：`close` 与 `read` 结束时调 `space.finish({ keep: [] })`。ego 的
+ * TaskSpace 会把名字留在运行时里，页面关掉空间仍在，跑一次残留一个。`open`
+ * 相位**不能**回收——那个页面要留给用户登录；中断留下的空间由 Python 侧按
+ * pending 记录在下一次运行时回收。
  *
  * 作用域与输出方式（都是实测出来的约束）：
  *   1. 同一个 --session 运行时是长期存活的求值上下文，顶层 const 在第二次调用时
@@ -97,6 +102,20 @@ await (async () => {
     return;
   }
 
+  // 回收本次任务空间。ego 的 TaskSpace 是先注册名字再挂页面的：页面 close 掉以后
+  // 空间名仍留在运行时里，跑一次留一个。`finish({ keep: [] })` 连空间一起收掉。
+  // open 相位故意不调用——那个页面要留给用户在里面自己登录，收早了流程就断了；
+  // 中断留下的空间由 python 侧下次运行时按 pending 记录回收。
+  const finishSpace = async () => {
+    try {
+      if (space && typeof space.finish === "function") {
+        await space.finish({ keep: [] });
+      }
+    } catch (error) {
+      /* 回收失败不影响本次结果 */
+    }
+  };
+
   if (CFG.phase === "close") {
     try {
       if (page && typeof page.close === "function") {
@@ -105,6 +124,7 @@ await (async () => {
     } catch (error) {
       /* 关闭失败不影响结果 */
     }
+    await finishSpace();
     await report({ ok: true, phase: "close" });
     return;
   }
@@ -122,6 +142,7 @@ await (async () => {
   }
 
   if (!CFG.key) {
+    await finishSpace();
     await report({ ok: false, reason: "key_not_found", keys: await listKeyNames(page) });
     return;
   }
@@ -135,11 +156,13 @@ await (async () => {
   }, CFG.key);
 
   if (!value) {
+    await finishSpace();
     await report({ ok: false, reason: "key_not_found", keys: await listKeyNames(page) });
     return;
   }
 
   // 0600 创建；值不经过 stdout，也不进 argv 或环境变量。
   await fs.writeFile(CFG.out, String(value), { mode: 0o600 });
+  await finishSpace();
   await report({ ok: true, phase: "read" });
 })();

@@ -101,6 +101,47 @@ class DefaultNetworkTests(support.ServerCase):
         self.assertEqual(support.Handler.posts, [])
 
 
+class AttemptCounterTests(support.ServerCase):
+    """One counter, one name.
+
+    A pre-request snapshot published as ``daily_attempts_today`` next to a
+    post-request ``attempts_today`` made every integrator off by exactly one.
+    """
+
+    module_name = "loomy_checkin_v2"
+
+    def test_checkin_exposes_exactly_one_attempt_counter(self):
+        self.respond(200, {"code": "000000"})
+        self.session_file()
+        code, out, _ = run(["checkin", "--json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertIn("attempts_today", payload)
+        self.assertNotIn("daily_attempts_today", payload)
+        self.assertEqual(payload["attempts_today"], 1)
+
+    def test_status_uses_the_same_counter_name(self):
+        _, out, _ = run(["status", "--json"])
+        payload = json.loads(out)
+        self.assertIn("attempts_today", payload)
+        self.assertNotIn("daily_attempts_today", payload)
+
+    def test_counter_never_disagrees_with_the_ledger(self):
+        self.respond(503, {})
+        self.session_file()
+        run(["checkin", "--json", "--force"])
+        _, out, _ = run(["status", "--json"])
+        ledger = json.loads((self.state_dir / "daily-attempts.json").read_text())
+        self.assertEqual(json.loads(out)["attempts_today"], ledger["count"])
+
+    def test_dry_run_reports_the_pre_request_snapshot(self):
+        self.session_file()
+        _, out, _ = run(["checkin", "--json", "--dry-run"])
+        payload = json.loads(out)
+        self.assertEqual(payload["attempts_today"], 0)
+        self.assertNotIn("daily_attempts_today", payload)
+
+
 class ExitCodeContractTests(support.ServerCase):
     module_name = "loomy_checkin_v2"
 
@@ -398,12 +439,40 @@ class LoginFlowTests(support.ServerCase):
         _, out, _ = run(["login", "--json", "--confirm-login-done"])
         self.assertIn("save-session", json.loads(out)["message"])
 
-    def test_no_confirmation_in_non_tty_is_config_error(self):
+    def test_no_confirmation_in_non_tty_is_login_confirmation_required(self):
+        """A missing confirmation is "waiting for the user", not a bad argument.
+
+        exit 2 tells the host to stop and ask the user; exit 6 would read as
+        "wrong flags" and invite an agent to retry with tweaked arguments.
+        """
         self.install_fake_runner(self.BROWSER_SESSION)
         with mock.patch.object(sys, "stdin", io.StringIO("")):
             code, out, _ = run(["login", "--json"])
-        self.assertEqual(code, 6)
-        self.assertEqual(json.loads(out)["status"], "config_error")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["status"], "login_confirmation_required")
+
+    def test_unconfirmed_login_leaves_a_reclaimable_pending_record(self):
+        self.install_fake_runner(self.BROWSER_SESSION)
+        with mock.patch.object(sys, "stdin", io.StringIO("")):
+            run(["login", "--json"])
+        pending = self.state_dir / "pending-login.json"
+        self.assertTrue(pending.is_file(), "an open page must be reclaimable later")
+        record = json.loads(pending.read_text())
+        self.assertTrue(record["runtime_id"].startswith("loomy-login-"))
+        # nothing credential-shaped may end up in the state directory
+        assert_no_secret(self, pending.read_text(), "pending record")
+
+    def test_next_login_run_reclaims_the_previous_space(self):
+        self.install_fake_runner(self.BROWSER_SESSION)
+        with mock.patch.object(sys, "stdin", io.StringIO("")):
+            run(["login", "--json"])
+        pending = self.state_dir / "pending-login.json"
+        self.assertTrue(pending.is_file())
+        # a confirmed run starts by reclaiming, then ends clean
+        code, _, _ = run(["login", "--json", "--confirm-login-done",
+                          "--session-key", "session"])
+        self.assertEqual(code, 0)
+        self.assertFalse(pending.is_file(), "the pending record must be cleared")
 
     def test_unknown_key_reports_key_names_only(self):
         self.install_fake_runner(self.BROWSER_SESSION)
@@ -473,6 +542,25 @@ class LoginFlowTests(support.ServerCase):
         # ego swallows stdout after an await, so the report must be a file.
         self.assertIn('CFG.report', source)
         self.assertIn("node:fs/promises", source)
+
+    def test_browser_script_releases_its_task_space(self):
+        """``close``/``read`` must call ``space.finish({ keep: [] })``.
+
+        ego keeps the TaskSpace name after its pages are closed, so a run that
+        never finishes the space leaks one registration per attempt.
+        """
+        source = (support.ROOT / "scripts" / "browser_login.js").read_text(encoding="utf-8")
+        self.assertIn("space.finish", source)
+        self.assertIn("keep: []", source)
+        self.assertEqual(source.count("await finishSpace();"), 4,
+                         "close phase + the three exits of `read` "
+                         "(no key / key has no value / value written)")
+
+    def test_open_phase_does_not_release_the_space(self):
+        """The page opened by `open` must survive: the user logs in there."""
+        source = (support.ROOT / "scripts" / "browser_login.js").read_text(encoding="utf-8")
+        open_branch = source.split('if (CFG.phase === "open")')[1].split("if (!CFG.key)")[0]
+        self.assertNotIn("finishSpace", open_branch)
 
     def test_rendered_script_carries_paths_but_no_secret(self):
         rendered = lc._render_script("open", "session", pathlib.Path("/tmp/x.out"),
@@ -594,6 +682,24 @@ class StatusReportTests(support.ServerCase):
     def test_status_does_not_create_ack(self):
         run(["status", "--json"])
         self.assertFalse((self.config_dir / "ack.json").exists())
+
+    def test_status_never_claims_the_session_works(self):
+        """A stored value passing a shape check is not a working session."""
+        self.session_file()
+        _, out, err = run(["status"])
+        text = out + err
+        self.assertIn("有效性未验证", text)
+        self.assertNotIn("登录态：可用", text)
+        self.assertIn(lc.SESSION_VALIDITY_NOTE, text)
+
+    def test_status_marks_session_validity_in_json(self):
+        self.session_file()
+        payload = json.loads(run(["status", "--json"])[1])
+        self.assertEqual(payload["session_validity"], "unverified")
+
+    def test_status_without_session_reports_no_validity(self):
+        payload = json.loads(run(["status", "--json"])[1])
+        self.assertEqual(payload["session_validity"], "none")
 
 
 if __name__ == "__main__":

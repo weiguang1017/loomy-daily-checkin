@@ -39,7 +39,7 @@ python3 bin/run.py checkin --dry-run --json      # 预演，不发请求
 ## session 从哪来（单账号，按优先级）
 
 1. `--session-file <path>`：指向用户自己保存的文件（**推荐**，裸值或含 `session` 字段的 JSON 均可）
-2. `--session-stdin`：从标准输入读一行（不回显、不进 shell 历史）
+2. `--session-stdin`：从标准输入读一行（管道传入不进 shell 历史；在终端里手打仍会被终端回显）
 3. `--session <value>`：**不推荐**，明文会进入 shell 历史、agent 命令回显、进程列表与调度器日志；仅临时测试用
 4. `LOOMY_SESSION` 环境变量：仅临时使用，会进进程环境，可能被同用户进程、`ps e` 或调度器日志捕获
 5. `~/.config/loomy-daily-checkin/session.json`（0600）：长期路径，由 `login` 或 `save-session` 写入
@@ -48,7 +48,23 @@ python3 bin/run.py checkin --dry-run --json      # 预演，不发请求
 
 ## 首次配置
 
-### 路径一（有页面自动化能力时）：`login` 浏览器引导
+三条路径按**可靠性**排序，不按省事程度。路径一是唯一被全程实测跑通的；路径二更省事，但依赖一个无法事先确认的前提。
+
+### 路径一（已实测跑通，推荐）：用户手动复制 + `save-session`
+
+1. 用户在浏览器打开 <https://loomy.xunfei.cn/web/login>，**自己**完成手机号 + 短信验证码登录。
+2. 用户按 F12 → Application（Chrome/Edge）或 Storage（Firefox）→ Local Storage → `loomy.xunfei.cn`，复制登录态的值。
+3. 由用户自己保存，按安全性从高到低：
+
+```bash
+python3 bin/run.py save-session                      # getpass 交互，输入不回显（最佳）
+python3 bin/run.py save-session --session-file <文件> # 已是文件时最省事
+cat <文件> | python3 bin/run.py save-session --session-stdin   # 不进 shell 历史
+```
+
+**不得由 agent 代读、代转述或代输入该值**；也不得把值写进 argv、对话或日志。
+
+### 路径二（有页面自动化能力时）：`login` 浏览器引导
 
 1. 运行 `python3 bin/run.py login`。技能用宿主的页面自动化能力（ego-browser）打开**官方**网页版登录页。
 2. 打印「请在浏览器中自行完成手机号与短信验证码登录，完成后回到这里按回车」。
@@ -56,16 +72,15 @@ python3 bin/run.py checkin --dry-run --json      # 预演，不发请求
 4. 技能读取**该页面自身** localStorage 中指定键的值并落盘 0600。
 5. 若键名未知，只输出 localStorage 的 **key 名列表**（不含任何值），返回 `session_key_not_found`；用户确认键名后加 `--session-key <键名>` 重跑。
 
-### 路径二（无页面自动化能力时）：`save-session`
+**前提限制（必须如实告知用户）**：本路径假定登录态写在 **localStorage**。若实际写在 cookie 或 IndexedDB，则永久取不到，会持续返回 `session_key_not_found`。**多次 `session_key_not_found` 后应引导用户改走路径一，不要反复猜键名。** 未登录时键名列表通常只有 `loomy.device.fingerprint`（设备指纹，不是登录态）。
+
+### 路径三：`--session-file` 长期使用（不落盘到配置目录）
 
 ```bash
-python3 bin/run.py save-session --session-file <你的 session 文件>
-cat <文件> | python3 bin/run.py save-session --session-stdin
+python3 bin/run.py checkin --session-file <文件> [--dry-run]
 ```
 
-### 路径三：手动复制（最通用，兜底）
-
-浏览器打开 <https://loomy.xunfei.cn/web/login> → 自行登录 → F12 → Application → Local Storage → `loomy.xunfei.cn` → 复制 session 值 → `save-session --session-stdin` 或写入文件后 `--session-file`。
+文件权限由用户自行保证；技能读取时校验属主，权限过宽会告警并收紧。
 
 ## 执行流程
 
@@ -84,6 +99,7 @@ cat <文件> | python3 bin/run.py save-session --session-stdin
 | 2 | `session_expired` | 服务端拒绝登录态；引导重新登录，技能不自动续期 |
 | 2 | `session_key_not_found` | 浏览器里找不到登录态字段；展示 key 名列表并引导手动复制 |
 | 2 | `login_flow_unavailable` | 宿主无页面自动化能力；引导用 `save-session` / `--session-file` |
+| 2 | `login_confirmation_required` | **等用户动作，不是参数错误**：登录页已打开，用户明确确认已登录后才加 `--confirm-login-done` 重跑，或改走路径一；不要改其他参数反复重试 |
 | 3 | `network_error` | 网络 / TLS / 超时，未确认结果；不要自动重放 |
 | 4 | `rate_limited` / `service_rejected` / `daily_attempt_limit` | 服务端拒绝或触达当日尝试上限；停止并报告 |
 | 5 | `unknown_result` | 无法解析响应；建议到官方客户端核实 |

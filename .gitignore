@@ -12,5 +12,6 @@ session.json
 ack.json
 last-success.json
 daily-attempts.json
+pending-login.json
 *_session.json
 .cache/

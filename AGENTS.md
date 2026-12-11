@@ -24,15 +24,18 @@ python3 bin/run.py <status|checkin|doctor|login|save-session> [--json]
 
 | 宿主能力 | 可用路径 |
 |---|---|
-| 有页面自动化（ego-browser） | `login`（推荐）或 `save-session` |
+| 任意宿主（**已实测跑通，默认推荐**） | 用户手动复制 → `save-session`（不带参数走 `getpass` 最安全）/ `--session-file` |
+| 有页面自动化（ego-browser）且登录态确实写在 localStorage | `login` |
 | **无页面自动化**（Codex CLI / Cursor / Gemini CLI 等） | **必须降级到** `save-session --session-file` / `save-session --session-stdin` |
 
 无能力时 `login` 会返回 `login_flow_unavailable`（exit 2）并给出降级指引。**不得假装跨宿主都支持 `login`。**
 
+`login` 有一个无法事先确认的前提：它只读页面自身 **localStorage**。若 Loomy 把登录态写在 cookie 或 IndexedDB，`login` 会一直返回 `session_key_not_found`。**连续两次 `session_key_not_found` 就应引导用户走手动复制路径，不得反复猜测键名。**
+
 ## session 来源（单账号，按优先级）
 
 1. `--session-file <path>`：用户自己保存的文件（裸值或含 `session` 字段的 JSON）
-2. `--session-stdin`：从 stdin 读一行，不回显、不进 shell 历史
+2. `--session-stdin`：从 stdin 读一行（管道传入不进 shell 历史；终端手打仍会被终端回显）
 3. `--session <value>`：**不推荐**（明文进 shell 历史、命令回显、进程列表、调度日志），仅临时测试
 4. `LOOMY_SESSION`：仅临时使用
 5. `~/.config/loomy-daily-checkin/session.json`（0600）
@@ -48,6 +51,7 @@ python3 bin/run.py <status|checkin|doctor|login|save-session> [--json]
 | 2 | `session_expired` | 引导重新登录并更新 session；技能不自动续期 |
 | 2 | `session_key_not_found` | 展示 key 名列表，引导用 `--session-key` 重跑或手动复制 |
 | 2 | `login_flow_unavailable` | 宿主无页面自动化，改用 `save-session` / `--session-file` |
+| 2 | `login_confirmation_required` | **等用户动作，不是参数错误**：登录页已打开；用户明确说已登录后才加 `--confirm-login-done` 重跑，或改走手动复制。不要改其他参数反复重试 |
 | 3 | `network_error` | 报告未确认，不自动重放 |
 | 4 | `rate_limited` / `service_rejected` / `daily_attempt_limit` | 报告并停止 |
 | 5 | `unknown_result` | 建议到官方客户端核实 |
@@ -100,7 +104,9 @@ python3 bin/run.py <status|checkin|doctor|login|save-session> [--json]
 ## 已知限制
 
 - 接口非官方公开 API，可能随时变更或失效；不保证积分到账。
-- `login` 需要宿主提供页面自动化能力；无能力时必须降级。
+- `login` 需要宿主提供页面自动化能力；无能力时必须降级。即便有能力，也只有当登录态确实写在 localStorage 时才能取到（见 M13 一节）。
+- `status` 只报告「已保存（有效性未验证）」：`_valid_session` 只能检查长度与是否含空白，无法判断 session 是否仍然有效。**唯一证明生效的是 `checkin` 返回 `checked_in`**，不得把 `status` 的「已保存」说成「可用」或「已登录成功」。
+- `--json` 里只有一个计数：`attempts_today`（本日已记录的网络尝试次数，发请求后为该次的值）。不存在 `daily_attempts_today`。
 - Windows 下 `session.json` 的 0600 不等同于 ACL：该文件仅受用户目录继承 ACL 保护。
 - 每次成功只记录日期，不存凭证、不存响应副本。
 - 不覆盖新手任务、邀请奖励、余额查询、邀请码兑换。

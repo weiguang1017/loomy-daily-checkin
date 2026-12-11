@@ -62,9 +62,9 @@ session 来源按优先级：`--session-file` ＞ `--session-stdin` ＞ `--sessi
 - [x] 输出不含 session 任何片段（含长度与前 4 位）、cookie、手机号、用户 ID、原始响应。
 - [x] `login` 为浏览器引导登录：只按已知 key 名取值、只回报 key 名列表、不读 cookie、不碰表单、不轮询、不自建页面、不发签到请求、不被自动调用；无页面自动化时返回 `login_flow_unavailable` 并降级到 `save-session`。
 - [x] `save-session` 为通用路径，从文件 / stdin 读裸 session 并落盘 0600。
-- [x] 退出码契约覆盖 0/2/3/4/5/6，并含 `client_login_required`、`session_expired`、`session_key_not_found`、`login_flow_unavailable`、`daily_attempt_limit`。
+- [x] 退出码契约覆盖 0/2/3/4/5/6，并含 `client_login_required`、`session_expired`、`session_key_not_found`、`login_flow_unavailable`、`login_confirmation_required`、`daily_attempt_limit`。
 - [x] denylist 覆盖 `Cookies`、`Login Data`、`History`、`Web Data`、`Bookmarks`、Keychain 与 `~/.ssh`。
-- [x] 离线测试 96 项全部通过；夹具把请求钉在 `127.0.0.1`，任何非本机主机直接抛错，`ego-browser` 由假脚本替代。
+- [x] 离线测试 120 项全部通过；夹具把请求钉在 `127.0.0.1`，任何非本机主机直接抛错，`ego-browser` 由假脚本替代。
 
 ### 上架前仍需人工确认
 
