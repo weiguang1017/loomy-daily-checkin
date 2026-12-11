@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import getpass
 import json
 import os
 import platform
@@ -333,6 +334,15 @@ def _from_session_file(path: str) -> Tuple[Optional[str], str]:
     candidate_path = Path(path).expanduser()
     if not candidate_path.is_file():
         return None, "session file not found"
+    # Refuse a file owned by somebody else: an agent could otherwise be talked
+    # into reading an unrelated (or another user's) credential file.
+    try:
+        info = candidate_path.stat()
+        owner = getattr(os, "getuid", None)
+        if owner is not None and info.st_uid != owner():
+            return None, "session file is not owned by the current user"
+    except OSError:
+        return None, "session file unreadable"
     _warn_if_loose(candidate_path)
     try:
         raw = candidate_path.read_text(encoding="utf-8", errors="replace")
@@ -1122,12 +1132,41 @@ def cmd_save_session(as_json: bool, session_arg: Optional[str], session_file: Op
                 ["session 文件不可用：%s" % reason],
             )
             return EXIT_USAGE
-    elif session_stdin or not session_arg:
+    elif session_stdin:
         token = _read_stdin_line()
         origin = "stdin"
-    else:
+    elif session_arg:
         token = _valid_session(session_arg)
         origin = "command line argument"
+    elif sys.stdin.isatty():
+        # Explicit interactive path only: prompt on a real terminal and use
+        # getpass so the pasted value is genuinely not echoed.
+        try:
+            typed = getpass.getpass("请粘贴 session 后回车（输入不回显）：")
+        except (EOFError, KeyboardInterrupt, OSError):
+            typed = ""
+        token = _valid_session(typed)
+        origin = "interactive prompt"
+    else:
+        # No flags and no terminal: never read stdin implicitly. Whatever is
+        # sitting in the pipe is not a session the user confirmed.
+        _emit(
+            {
+                "status": "config_error",
+                "message": (
+                    "没有指定 session 来源，未读取标准输入、未保存任何内容。"
+                    "请用 save-session --session-file <文件>，或用管道配合 --session-stdin。"
+                ),
+            },
+            as_json,
+            [
+                "没有指定 session 来源；技能不会隐式读取标准输入，本次未保存任何内容。",
+                "用法（任选其一）：",
+                "  python3 bin/run.py save-session --session-file <你的 session 文件>",
+                "  cat <文件> | python3 bin/run.py save-session --session-stdin",
+            ],
+        )
+        return EXIT_USAGE
 
     if not token:
         _emit(

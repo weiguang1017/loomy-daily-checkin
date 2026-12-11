@@ -525,6 +525,37 @@ class SaveSessionTests(support.ServerCase):
         self.assertEqual(code, 6)
         self.assertEqual(json.loads(out)["status"], "config_error")
 
+    def test_save_session_never_reads_stdin_implicitly(self):
+        # The v2.0.1 bug: leftover pipe content was stored and reported as
+        # session_saved. Without --session-stdin nothing may be read at all.
+        code, out, _ = run(["save-session", "--json"]) if False else (None, None, None)
+        with mock.patch.object(sys, "stdin", io.StringIO("leftover-garbage-from-previous-command\n")):
+            code, out, _ = run(["save-session", "--json"])
+        self.assertEqual(code, 6)
+        self.assertEqual(json.loads(out)["status"], "config_error")
+        self.assertFalse((self.config_dir / "session.json").exists(), "must not write a session")
+
+    def test_save_session_interactive_prompt_still_works(self):
+        with mock.patch.object(sys.stdin, "isatty", return_value=True), \
+                mock.patch.object(lc.getpass, "getpass", return_value=SECRET):
+            code, out, _ = run(["save-session", "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["session_origin"], "interactive prompt")
+        stored = json.loads((self.config_dir / "session.json").read_text())
+        self.assertEqual(stored["session"], SECRET)
+        for text in (out,):
+            assert_no_secret(self, text, "interactive save output")
+
+    def test_session_file_of_another_owner_is_refused(self):
+        if os.name == "nt":
+            self.skipTest("os.getuid does not exist on Windows")
+        path = pathlib.Path(self.tmp.name) / "foreign.txt"
+        path.write_text(SECRET, encoding="utf-8")
+        with mock.patch.object(lc.os, "getuid", return_value=os.getuid() + 1):
+            token, reason = lc._from_session_file(str(path))
+        self.assertIsNone(token)
+        self.assertIn("not owned by the current user", reason)
+
     def test_save_session_missing_file_is_config_error(self):
         code, out, _ = run(["save-session", "--json",
                             "--session-file", str(pathlib.Path(self.tmp.name) / "nope")])
