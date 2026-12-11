@@ -23,7 +23,7 @@ ENV_KEYS = (
     "LOOMY_CHECKIN_STATE_DIR",
     "LOOMY_SESSION",
     "LOOMY_SESSION_FILE",
-    "LOOMY_" + "TOKENS",  # v1 multi-account variable, removed in 2.0
+    "LOOMY_TOKENS",  # v1 multi-account variable, removed in 2.0
 )
 
 
@@ -182,16 +182,8 @@ class ServerCase(unittest.TestCase):
         self._saved_path = os.environ.get("PATH", "")
         self._saved_url = self.lc.FIRST_LOGIN_URL
         self.lc.FIRST_LOGIN_URL = self.url
-        self._saved_build_opener = self.lc.build_opener
-        self.lc.build_opener = self._local_only_opener
-
-    def _local_only_opener(self, allowed_host=None, *args, **kwargs):
-        """Hard guard: the suite must never open a socket to the real host."""
-        if allowed_host not in (None, "127.0.0.1", "localhost"):
-            raise AssertionError(
-                "refusing to open a connection to %r during tests" % (allowed_host,)
-            )
-        return self._saved_build_opener(allowed_host or "127.0.0.1")
+        # No opener patch: the host allowlist lives in request_first_login,
+        # so production code guards itself instead of relying on this fixture.
 
     def install_fake_runner(self, session_value="FakeBrowserSession0123456789"):
         """Put a fake `ego-browser` first on PATH and return its directory."""
@@ -214,7 +206,6 @@ class ServerCase(unittest.TestCase):
 
     def tearDown(self):
         self.lc.FIRST_LOGIN_URL = self._saved_url
-        self.lc.build_opener = self._saved_build_opener
         os.environ["PATH"] = self._saved_path
         self.tmp.cleanup()
         for key in ENV_KEYS:

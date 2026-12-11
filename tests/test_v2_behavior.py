@@ -25,11 +25,11 @@ lc = support.load_module("loomy_checkin_v2")
 
 SECRET = "Zq9" * 21  # 63 chars, deliberately distinctive
 
-# Name of the removed v1 multi-account variable, assembled at runtime so that a
-# plain `grep` over the repo cannot find the literal string anywhere. The
-# behaviour tests below still set the real environment variable and prove it has
-# no effect.
-LEGACY_MULTI_ACCOUNT_VAR = "LOOMY_" + "TOKENS"
+# The removed v1 multi-account variable. It is spelled out on purpose: the
+# requirement is that the *implementation* has no multi-account path, and a test
+# that sets the real variable and still observes exactly one POST is stronger
+# evidence than a grep over source code.
+LEGACY_MULTI_ACCOUNT_VAR = "LOOMY_TOKENS"
 
 
 def run(args):
@@ -213,10 +213,20 @@ class DisclaimerTests(support.ServerCase):
     def test_human_output_ends_with_fixed_notice(self):
         self.respond(200, {"code": "000000"})
         self.session_file()
-        for args in (["checkin"], ["checkin", "--dry-run"], ["status"], ["doctor"]):
+        for args in (["checkin"], ["checkin", "--force"]):
             _, out, _ = run(args)
             last = [line for line in out.strip().splitlines() if line.strip()][-1]
             self.assertEqual(last, lc.TAIL_NOTE, args)
+
+    def test_local_only_commands_use_the_neutral_notice(self):
+        # A command that sends nothing must not say "this call is unofficial".
+        for args in (["status"], ["doctor"], ["checkin", "--dry-run"], ["checkin"]):
+            _, out, _ = run(args)
+            if not out.strip():
+                continue
+            last = [line for line in out.strip().splitlines() if line.strip()][-1]
+            self.assertEqual(last, lc.NOTE_LOCAL, args)
+            self.assertNotIn("本次调用", last)
 
 
 class SessionSourceTests(support.ServerCase):
@@ -332,6 +342,35 @@ class CredentialHygieneTests(support.ServerCase):
         self.assertNotIn("multi", source.lower())
 
 
+class ProductionGuardTests(support.ServerCase):
+    """The host allowlist must live in production code, not in this fixture."""
+
+    module_name = "loomy_checkin_v2"
+
+    def test_non_allowlisted_host_is_refused(self):
+        with self.assertRaises(ValueError):
+            lc.request_first_login(url="https://evil.example.com/api", token=SECRET, timeout=2)
+
+    def test_plain_http_to_production_host_is_refused(self):
+        with self.assertRaises(ValueError):
+            lc.request_first_login(
+                url="http://loomyad.xunfei.cn/api/v1/points/first-login", token=SECRET, timeout=2)
+
+    def test_other_xunfei_host_is_refused(self):
+        with self.assertRaises(ValueError):
+            lc.request_first_login(url="https://evil.xunfei.cn/api", token=SECRET, timeout=2)
+
+    def test_loopback_and_production_https_are_allowed(self):
+        self.assertTrue(lc._url_is_allowed("http://127.0.0.1:8080/x"))
+        self.assertTrue(lc._url_is_allowed("http://localhost:8080/x"))
+        self.assertTrue(lc._url_is_allowed(lc.FIRST_LOGIN_URL))
+
+    def test_guard_runs_before_any_socket_work(self):
+        # If the guard were missing this would raise URLError after connecting.
+        with self.assertRaises(ValueError):
+            lc.request_first_login(url="https://example.invalid/x", token=SECRET, timeout=1)
+
+
 class LoginFlowTests(support.ServerCase):
     module_name = "loomy_checkin_v2"
 
@@ -400,7 +439,7 @@ class LoginFlowTests(support.ServerCase):
         self.assertEqual(code, 0)
         for warning in lc.CREDENTIAL_WARNINGS:
             self.assertIn(warning, out)
-        self.assertIn(lc.TAIL_NOTE, out)
+        self.assertIn(lc.NOTE_LOCAL, out, "login sends no request, so the neutral notice is used")
 
     def test_login_never_sends_a_checkin_request(self):
         self.install_fake_runner(self.BROWSER_SESSION)

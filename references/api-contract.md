@@ -2,17 +2,18 @@
 
 ## 事实陈述
 
-以下内容来自第三方开源项目 [`L0NE-6/Loomy-Daily`](https://github.com/L0NE-6/Loomy-Daily)（MIT）的记录，查询日期 2026-12-11，并经本项目实测补充：
+以下内容来自第三方开源项目 [`L0NE-6/Loomy-Daily`](https://github.com/L0NE-6/Loomy-Daily)（MIT）的记录，查询日期 2026-12-11：
 
 - 接口：`POST https://loomyad.xunfei.cn/api/v1/points/first-login`
 - 请求体：空 JSON 对象 `{}`
 - 鉴权：请求头 `token: <session>` 与 `Authorization: Bearer <session>` 同时携带
 - 成功业务码：`000000`
-- 鉴权失败业务码：`100002`（响应体形如 `{"code":"100002","desc":"登录已失效，请重新登录","trace_id":"...","data":{}}`）与 `020002`
-- TLS：证书由 GlobalSign OV 签发，`CN=*.xunfei.cn`，链路校验正常，无需关闭校验
+- 鉴权失败业务码：`100002` 与 `020002`（表示登录已失效）
 - session 有效期：约 14 天（社区项目登录请求使用 `expire=1209600`）
 - 网页版登录入口：`https://loomy.xunfei.cn/web/login`（手机号 + 短信验证码，由用户自己在浏览器完成）
-- 网页版未登录时 localStorage 仅有设备指纹 `loomy.device.fingerprint = web_fp_xxx`，说明 session 是**登录后**才写入 localStorage
+- 网页版未登录时 localStorage 通常只有设备指纹（`loomy.device.fingerprint`），登录态是在登录成功后由页面自己写入的
+
+以上仅为第三方项目记录；本项目已确认该端点存在，未获 Loomy 官方确认。
 
 **接口来自第三方项目记录，未获 Loomy 官方确认。** 它不是 Loomy 官方公开 API，也没有公开文档或服务条款背书。上述请求头、业务码与第三方脚本行为都不构成任何形式的许可证明。
 

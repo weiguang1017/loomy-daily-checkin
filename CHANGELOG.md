@@ -13,7 +13,7 @@
 ### 新增
 
 - `login` 子命令（**浏览器引导登录**）：用宿主的页面自动化能力（ego-browser）打开官方网页版登录页，**用户自己在浏览器里输入手机号与验证码**，用户显式确认后才读取**该页面自身** localStorage 中指定键的值并落盘 0600。只按已知 key 名精确取值；key 名未知时只输出 key **名**列表并返回 `session_key_not_found`，不遍历、不猜；不读 cookie、不碰登录表单、不轮询登录态、不自建页面、不发签到请求、不被自动调用。
-- `save-session` 子命令（**通用路径**）：从 `--session-file` / stdin 读取用户已有的裸 session 并落盘 0600，供无页面自动化能力的宿主使用。
+- `save-session` 子命令（**通用路径**）：从 `--session-file` / stdin 读取用户已有的裸 session 并落盘 0600，供无页面自动化能力的宿主使用。v2.0.0 **不包含浏览器自动提取**：登录态一律由用户经 `login`（引导登录）或 `--session-file` / `save-session` 提供。
 - `--session-file` / `--session-stdin` 作为推荐来源；`--session <值>` 保留但标注"明文会进入 shell 历史与进程列表，仅临时测试用"。
 - `--dry-run`：预演，不发请求，exit 0。
 - 免责声明机制：首次运行展示 4 行完整声明并写 `ack.json`（只存 `disclaimer_version`、`acknowledged_at`）；`DISCLAIMER_VERSION` 变更后旧 ack 自动失效重展示。
@@ -24,7 +24,7 @@
 ### 删除
 
 - 多账号能力及其环境变量（`备注|session` 形式）**已彻底移除**。多账号循环请求等于批量刷积分，属于合规红线；v2 只支持单账号，README / SKILL.md / AGENTS.md 中不再出现该变量。
-- 早期设计里的「从浏览器 LevelDB 磁盘提取 session」（`from-browser`）**整体删除**：读浏览器 profile 取登录态在形态上接近凭证窃取，风险等级最高。改为 `login` 浏览器引导流 + `save-session` 通用路径。
+- 早期设计里的「读浏览器 LevelDB 磁盘文件提取 session」方案**整体删除**：读浏览器 profile 取登录态在形态上接近凭证窃取，风险等级最高。改为 `login` 浏览器引导流 + `save-session` 通用路径；v2.0.0 不含任何浏览器 profile 读取。
 - v1 的 `session_invalid` / `safe_mode_only` 状态名同样移除，由 `session_expired` 与默认发请求取代。
 
 ### 安全
@@ -41,7 +41,7 @@
 ### 测试
 
 - 96 项离线测试（本地 `http.server` mock + 假 `ego-browser`），v1 的 31 项等价用例继续覆盖，新增：默认发请求、废弃参数兼容、`--dry-run` 零请求、退出码契约、每日尝试上限、ack 版本化、`--json` 必含字段、末行固定提示、凭证零泄露（含长度与前 4 位）、文件 0600、`login` 三种结局、`save-session` 全路径、`login` 不发签到请求、页面脚本零 cookie 调用。
-- 夹具新增硬护栏：`build_opener` 只允许 `127.0.0.1` / `localhost`，任何指向真实主机的请求直接抛 `AssertionError`；`ego-browser` 由假脚本替代，测试不打开任何真实浏览器。
+- 测试夹具新增硬护栏，确保测试套件任何时候都不会访问真实接口；`ego-browser` 由假脚本替代，测试不打开任何真实浏览器。
 
 ## 1.0.0 — 2026-12-11
 

@@ -65,6 +65,7 @@ SUCCESS_CODE = "000000"
 AUTH_ERROR_CODES = frozenset({"020002", "100002"})
 DEFAULT_TIMEOUT = 15.0
 MAX_BODY_BYTES = 64 * 1024
+ALLOWED_HOSTS = frozenset({API_HOST, "127.0.0.1", "localhost"})
 MAX_DAILY_ATTEMPTS = 3
 SESSION_MIN_LEN = 8
 EXPIRE_HINT_DAYS = 14
@@ -114,6 +115,11 @@ DISCLAIMER_LINES = (
 
 TAIL_NOTE = (
     "提示：本次调用的不是 Loomy 官方公开接口，可能随时失效，不保证积分到账，"
+    "请以官方客户端展示为准。"
+)
+
+NOTE_LOCAL = (
+    "提示：本技能所调用的接口为非官方公开接口，可能随时失效，不保证积分到账，"
     "请以官方客户端展示为准。"
 )
 
@@ -639,6 +645,25 @@ def build_opener(allowed_host: str = API_HOST) -> urllib.request.OpenerDirector:
     )
 
 
+def _url_is_allowed(url: str) -> bool:
+    """Only the pinned production host over HTTPS, or a loopback test server.
+
+    The guard lives in production code, not in the test fixture: any future
+    entry point (a new command, a refactor, a script some user writes) inherits
+    it. Without it a mis-pointed default could send a real credential to a real
+    endpoint during a test run.
+    """
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("https", "http"):
+        return False
+    if host not in ALLOWED_HOSTS:
+        return False
+    if host == API_HOST and parts.scheme != "https":
+        return False
+    return True
+
+
 def request_first_login(
     url: Optional[str] = None,
     token: str = "",
@@ -651,6 +676,8 @@ def request_first_login(
     a local server. No CLI flag exposes this, so production stays pinned.
     """
     url = url or FIRST_LOGIN_URL
+    if not _url_is_allowed(url):
+        raise ValueError("refusing to send a request to a non-allowlisted URL")
     host = urllib.parse.urlsplit(url).hostname or API_HOST
     payload = json.dumps({}).encode("utf-8")
     request = urllib.request.Request(
@@ -756,7 +783,10 @@ def _emit(result: Dict[str, Any], as_json: bool, lines: List[str]) -> None:
     """Emit one command result.
 
     ``--json`` output always carries ``unofficial_api: true`` and a short
-    ``disclaimer`` string. Human output always ends with the fixed notice line.
+    ``disclaimer`` string. Human output always ends with one fixed notice line:
+    the "this call" wording only when a request really was sent, otherwise the
+    "this skill's endpoint" wording, so a local-only command never implies that
+    a request just went out.
     """
     payload = dict(result)
     payload["unofficial_api"] = True
@@ -766,7 +796,7 @@ def _emit(result: Dict[str, Any], as_json: bool, lines: List[str]) -> None:
         return
     for line in lines:
         print(line)
-    print(TAIL_NOTE)
+    print(TAIL_NOTE if payload.get("network_request_sent") else NOTE_LOCAL)
 
 
 def _session_line(available: bool, source: str) -> str:

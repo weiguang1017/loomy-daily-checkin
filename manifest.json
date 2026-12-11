@@ -65,6 +65,7 @@
     "credential_storage": "plaintext session.json, created with mode 0600 (POSIX); on Windows only the inherited user-profile ACL applies",
     "collects_phone_or_sms": false,
     "reads_cookies": false,
+    "reads_browser_profile": false,
     "bypasses_host_cookie_guard": false,
     "reads_login_form_fields": false,
     "builds_own_login_page": false,

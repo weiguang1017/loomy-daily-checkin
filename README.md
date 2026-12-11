@@ -6,7 +6,7 @@
 
 ## 为什么 v2 能真跑，而 v1 只能空转
 
-v1 假设登录态存放在客户端文件里（`Application Support/loomy/...` 之类），那些路径是编造的，**实际不存在**。社区项目也不读客户端文件，它要求用户自己提供 session。所以 v1 永远拿不到凭证，永远只输出"安全模式"——这就是定时任务一直失败的原因。
+v1 依据未经核实的假设，假定了并不存在的客户端凭证路径（`Application Support/loomy/...` 之类）。社区项目也不读客户端文件，它要求用户自己提供 session。所以 v1 永远拿不到凭证，永远只输出"安全模式"——这就是定时任务一直失败的原因。
 
 v2 的做法：
 
@@ -112,9 +112,9 @@ python3 bin/run.py doctor                 # 环境自检（含浏览器引导登
 |---|---|
 | `status` / `checkin` / `doctor` / `login` / `save-session` | 子命令，默认 `status` |
 | `--json` | 输出机器可读 JSON（必含 `unofficial_api: true` 与 `disclaimer`） |
-| `--session-file <路径>` | 指向你自己保存的 session 文件（**推荐**） |
-| `--session-stdin` | 从 stdin 读一行 session（不回显、不进 shell 历史，**推荐**） |
-| `--session <值>` | **不推荐**：明文会进入 shell 历史与进程列表，仅临时测试用，长期请用 `--session-file` 或 `login` |
+| `--session-file <路径>` | 从你自己保存的文件读 session（**长期使用推荐**） |
+| `--session-stdin` | 从 stdin 读一行 session：**粘贴内容不回显、不进入 shell 历史**（推荐） |
+| `--session <值>` | **仅临时排查用**：值会进入 shell 历史、agent 命令回显与进程列表；长期请用 `--session-file` / `save-session --session-stdin` |
 | `--session-key <键名>` | `login`：要读取的 localStorage 键名（见 `session_key_not_found` 报出的 key 名列表） |
 | `--confirm-login-done` | `login`：声明用户已明确表示完成登录；仅在用户这样说之后才可加 |
 | `--dry-run` | 只预演，不发请求，exit 0 |
