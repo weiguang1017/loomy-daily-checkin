@@ -9,12 +9,24 @@
   ],
   "permissions": {
     "allow": [
-      "Bash(python3 bin/run.py:*)",
+      "Bash(python3 bin/run.py status:*)",
+      "Bash(python3 bin/run.py checkin:*)",
+      "Bash(python3 bin/run.py doctor:*)",
+      "Bash(python3 bin/run.py login:*)",
+      "Bash(python3 bin/run.py from-browser:*)",
       "Bash(python3 scripts/loomy_checkin.py:*)"
     ],
     "deny": [
-      "Read(**/auth-session.json)",
+      "Read(**/*session*.json)",
       "Read(**/.loomy/**)",
+      "Read(**/Cookies)",
+      "Read(**/Login Data*)",
+      "Read(**/History)",
+      "Read(**/Web Data)",
+      "Read(**/Bookmarks)",
+      "Read(**/*.keychain*)",
+      "Read(**/Keychains/**)",
+      "Read(~/.ssh/**)",
       "Bash(curl:*)",
       "Bash(wget:*)"
     ]

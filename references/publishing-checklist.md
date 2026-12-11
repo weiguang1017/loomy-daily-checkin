@@ -1,82 +1,80 @@
-# 发布与使用说明
+# 发布与使用说明（v2.0.0）
 
 ## 候选上架文案
 
-**推荐名称**：Loomy 每日积分签到助手｜每日 first-login 积分检查
+**推荐名称**：Loomy 每日积分签到助手｜每日首登积分请求
 
-名称准确描述「签到/状态检查」，不承诺积分必定到账或长期有效。Loomy 积分额度与规则可能变化，发布文案应以官方客户端实时展示为准。
+名称只描述"签到/状态检查"，不承诺结果与长期有效性。Loomy 积分规则可能变化，发布文案一律以官方客户端实时展示为准。
 
-**备选名称**：
+**备选名称**
 
-- Loomy 签到助手：每日积分领取与登录检查
-- Loomy 每日签到｜first-login 积分检查
+- Loomy 签到助手：每日积分请求与登录状态检查
+- Loomy 每日签到｜first-login 积分请求
 
-**候选简介**：用户主动触发后检查本机 Loomy 客户端是否可用，并按获准方式处理每日积分签到。登录态缺失时引导用户在官方客户端登录；不收集短信验证码、不保存会话凭证。签到请求默认不发送，需用户显式同意后才会发出；不保证积分到账。
+**推荐简介**
 
-**搜索关键词**：Loomy、Loomy签到、Loomy每日积分、每日签到、积分领取、first-login、登录态检查、讯飞Loomy。
+> 用你自己提供的 session，每日发送一次 Loomy 首登积分请求，并如实回报状态。所调接口来自第三方项目记录，不是 Loomy 官方公开接口，也未获 Loomy 官方确认；接口可能随时失效，积分是否到账请以官方客户端展示为准。技能不收短信验证码、不在对话里索要凭证、不做多账号批量请求，每日最多尝试 3 次。
 
-平台字符数限制、可检索字段和标题规则需在上架表单确认。
+**搜索关键词**：Loomy、Loomy签到、Loomy每日积分、每日签到、积分请求、first-login、登录状态检查、讯飞Loomy。
+
+平台字符数限制、可检索字段与标题规则需在上架表单确认。
 
 ## 依赖与结构
 
-- Python 3.9+，仅使用标准库；不依赖 `requests`，无需安装第三方包。
-- 根目录包含 `SKILL.md`；实现脚本位于 `scripts/`；统一入口位于 `bin/`；协议说明和本清单位于 `references/`；离线测试位于 `tests/`。
-- 未复制第三方仓库脚本或素材。本包不包含第三方代码，因此无需将其 MIT LICENSE 当作本包许可证；若后续引用或改写仓库代码，必须保留相应许可证并重新进行权利审查。
+- Python 3.9+，仅标准库；不依赖 `requests`，无需安装第三方包。
+- 根目录含 `SKILL.md`；实现位于 `scripts/`；统一入口 `bin/`；说明与清单在 `references/`；离线测试在 `tests/`。
+- 未复制第三方仓库脚本或素材。若后续引用或改写其代码，必须保留相应许可证并重新做权利审查。
 
 ## 当前使用方式
 
 ```bash
-# 统一入口（推荐，与工作目录无关）
-python3 bin/run.py status
-python3 bin/run.py status --json
-python3 bin/run.py doctor
-
-# 实际发起签到：必须显式同意
-python3 bin/run.py checkin --consent-unofficial-api
-python3 bin/run.py checkin --consent-unofficial-api --json
-
-# 绕过当日本地去重标记
-python3 bin/run.py checkin --consent-unofficial-api --force
+python3 bin/run.py status                 # 本地状态，不联网
+python3 bin/run.py login --session <值>   # 保存 session（0600）
+python3 bin/run.py checkin --json         # 每日一次请求（默认就发）
+python3 bin/run.py checkin --dry-run      # 预演，不发请求
+python3 bin/run.py from-browser           # 仅用户明确要求时
 ```
 
-不带 `--consent-unofficial-api` 时，`checkin` 只做本地安全检查并返回退出码 0，**不发送任何网络请求**。
-
-登录态来源优先级：`--session-file` ＞ `LOOMY_SESSION` 环境变量 ＞ `LOOMY_SESSION_FILE` 环境变量 ＞ 固定默认路径（`~/Library/Application Support/loomy/auth-session.json`、`~/.loomy/auth-session.json`）。
+session 来源只有三条：`--session` ＞ `LOOMY_SESSION` 环境变量 ＞ `~/.config/loomy-daily-checkin/session.json`。单账号，无多账号入口。
 
 ## 发布前检查清单
 
-### 结构（已满足）
+### 结构
 
-- [x] 根目录 `SKILL.md`，frontmatter 含平台要求的 `name`、`version`、`display_name`、`display_name_en`、`description`、`description_zh`、`description_en`、`agent_created`、`license`。
-- [x] 统一调用入口 `bin/run.py`，工作目录无关，同时支持 CLI 与 `import` 两种调用方式。
-- [x] 跨客户端适配文件齐备：`SKILL.md`（Skill 协议）、`AGENTS.md`（通用 Agent）、`manifest.json`（机器可读元数据）、`.claude/settings.json`（Claude Code 权限）。
-- [x] 依赖声明 `requirements.txt` 明确零第三方运行时依赖。
-- [x] `README.md` 含安装方式、用法、参数表、退出码表、安全设计、兼容性说明。
+- [x] 根目录 `SKILL.md`，frontmatter 含 `name`、`version`(2.0.0)、`display_name`、`display_name_en`、`description`、`description_zh`、`description_en`、`agent_created`、`license`，另有 `allowed-tools` 精确到 5 个子命令。
+- [x] 统一入口 `bin/run.py`，与工作目录无关，同时支持 CLI 与 `import`。
+- [x] 跨客户端适配文件齐备：`SKILL.md`、`AGENTS.md`、`manifest.json`、`.claude/settings.json`。
+- [x] `requirements.txt` 明确零第三方运行时依赖。
+- [x] `README.md` 含首次配置、日常使用、定时示例、参数表、退出码表、凭证安全、定时约束、兼容性、测试、范围外、目录结构。
 - [x] `LICENSE`（MIT）与 `CHANGELOG.md` 齐备。
-- [x] `.gitignore` 排除 `__pycache__/`、`auth-session.json`、`*_session.json`、`last-success.json`、`.cache/`、`dist/`。
+- [x] `.gitignore` 排除 `__pycache__/`、本地 session / ack / 计数 / 成功标记等运行产物。
 
-### 功能与安全（已满足）
+### 功能与合规
 
-- [x] 默认安全模式：无 `--consent-unofficial-api` 时不发网络请求。
-- [x] 不收集手机号、短信验证码；不保存任何会话凭证；不写入 token 到日志或磁盘。
-- [x] 固定主机 `loomyad.xunfei.cn` + 强制 HTTPS，跨主机重定向被拦截。
-- [x] TLS 使用 `ssl.create_default_context()` 默认校验，不提供关闭开关。
-- [x] 单次 POST，写请求不自动重放；响应体上限 64KB。
-- [x] 本地去重标记仅记录日期，权限 0600，位于 `~/.cache/loomy-daily-checkin/last-success.json`。
-- [x] 退出码契约明确（0/2/3/4/5/6），覆盖成功、登录失效、网络异常、限流拒绝、未知响应、参数错误。
-- [x] 离线测试 31 项全部通过（本地 mock server，不触达真实 API）。
-- [x] 平台 `quick_validate.py` 校验返回 `Skill is valid!`。
+- [x] 默认即发送每日一次请求；`--consent-unofficial-api` 保留为 accepted-no-op，仅为兼容旧定时任务。
+- [x] 三个 description 与 README 均明示：非官方接口、可能失效、不保证积分到账、以官方客户端为准。
+- [x] 人类可读输出末行固定携带提示句；`--json` 每次输出必含 `unofficial_api: true` 与 `disclaimer`。
+- [x] 首次运行展示 4 行完整免责声明，并写 `ack.json`（0600，仅 `disclaimer_version` 与 `acknowledged_at`）。
+- [x] 不收集手机号、短信验证码；不在对话索要凭证；不实现短信自动登录。
+- [x] 单账号；无多账号循环入口；每日成功请求 ≤ 1 次、网络尝试 ≤ 3 次。
+- [x] 固定主机 + 强制 TLS 校验；跨主机重定向拒绝；单次 POST 不重放；响应体上限 64 KB。
+- [x] 本地凭证文件创建即 0600、目录 0700；读时权限变宽自动收紧并告警。
+- [x] 输出不含 session 任何片段（含长度与前 4 位）、cookie、手机号、用户 ID、原始响应。
+- [x] `from-browser` 为独立子命令，只读、单 origin、白名单固定路径、不解密、不写 profile、零片段输出。
+- [x] denylist 覆盖 `Cookies`、`Login Data`、`History`、`Web Data`、`Bookmarks`、Keychain 与 `~/.ssh`。
+- [x] 退出码契约覆盖 0/2/3/4/5/6，并新增 `daily_attempt_limit`、`browser_session_not_found`。
+- [x] 离线测试 82 项全部通过；夹具把请求钉在 `127.0.0.1`，任何非本机主机直接抛错。
 
 ### 上架前仍需人工确认
 
-- [ ] Loomy 官方 API 文档或书面授权，明确允许第三方客户端请求 `first-login`。
-- [ ] Loomy 服务条款、隐私政策、积分规则和接口调用频率已核验。
-- [ ] 平台 frontmatter 字段要求可能随版本变化，上架前重新跑一次校验。
-- [ ] 图标/封面素材未包含在本包内，如需上架展示需另行提供。
-- [ ] 非官方接口随时可能变更或失效，发布文案已声明「不保证积分到账」。
+- [ ] **头像与封面素材不得使用 Loomy / 讯飞官方 Logo、官方 App 界面截图或任何第三方仓库的素材**；须为原创或已取得授权的素材。当前包内 `assets/` 为空，未附带任何图标。
+- [ ] 平台 frontmatter 字段要求可能随版本变化，上架前重新跑一次平台校验。
+- [ ] 平台对"非官方接口调用"类技能的上架政策需自行确认；文案已如实标注非官方属性。
+- [ ] 接口随时可能变更或失效，发布文案已声明不保证结果。
+- [ ] 若平台要求提供联系人/客服信息，不得暗示与 Loomy / 讯飞存在关联。
 
 ## 来源与许可提示
 
-- 项目协议说明参考：<https://github.com/L0NE-6/Loomy-Daily>
-- 上游 README 声明 MIT 许可证，并要求代码副本保留版权与许可文本；NOTICE 对冒充官方、收费包装、搬运引流及凭据滥用作额外提示。本文只引用项目事实和接口名称，没有复制其实现代码。
-- 本 Skill 为独立实现，不宣称与 Loomy、讯飞或上游仓库作者合作或背书。
+- 接口行为参考：<https://github.com/L0NE-6/Loomy-Daily>（MIT）。
+- 上游 README 声明 MIT，要求代码副本保留版权与许可文本；其 NOTICE 对冒充官方、收费包装、搬运引流与凭据滥用作额外提示。本文只引用事实与接口名称，未复制其实现。
+- 本 Skill 为独立实现，与 Loomy、讯飞及上游仓库作者无任何关联或背书关系。

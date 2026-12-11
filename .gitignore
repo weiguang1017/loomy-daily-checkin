@@ -6,8 +6,11 @@ venv/
 dist/
 build/
 .DS_Store
+
 # never commit credentials or local run state
-auth-session.json
-*_session.json
+session.json
+ack.json
 last-success.json
+daily-attempts.json
+*_session.json
 .cache/
