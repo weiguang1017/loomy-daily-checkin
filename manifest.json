@@ -1,0 +1,47 @@
+{
+  "name": "loomy-daily-checkin",
+  "version": "1.0.0",
+  "description": "Cross-client Agent Skill for Loomy daily points check-in: safe local detection by default, opt-in daily first-login request, no SMS collection and no credential storage.",
+  "license": "MIT",
+  "homepage": "https://github.com/weiguang1017/loomy-daily-checkin",
+  "keywords": [
+    "loomy",
+    "daily-checkin",
+    "agent-skill",
+    "points",
+    "first-login"
+  ],
+  "entrypoints": {
+    "cli": {
+      "command": "python3",
+      "args": ["bin/run.py"],
+      "subcommands": ["status", "checkin", "doctor"],
+      "json_flag": "--json"
+    },
+    "module": "scripts/loomy_checkin.py"
+  },
+  "requirements": {
+    "python": ">=3.9",
+    "runtime_dependencies": [],
+    "optional_dependencies": []
+  },
+  "compatibility": {
+    "os": ["macos", "linux", "windows"],
+    "shell": ["bash", "zsh", "powershell", "cmd"],
+    "agent_hosts": [
+      "workbuddy",
+      "claude-code",
+      "codex-cli",
+      "cursor",
+      "gemini-cli",
+      "generic-agents-md"
+    ]
+  },
+  "safety": {
+    "network_default": "disabled",
+    "requires_explicit_consent_flag": "--consent-unofficial-api",
+    "stores_credentials": false,
+    "collects_phone_or_sms": false,
+    "retries_write_requests": false
+  }
+}
