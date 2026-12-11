@@ -91,6 +91,66 @@ class FailingOpener(urllib.request.OpenerDirector):
         raise self._error
 
 
+FAKE_RUNNER_SOURCE = '''#!/usr/bin/env python3
+"""Stand-in for the host page-automation runner (ego-browser).
+
+Mirrors the real protocol: the script arrives as the value of ``-e``, the report
+is written to ``CFG.report`` (a file - ego swallows stdout after an await), and
+the session value lands in ``CFG.out``. No browser is opened.
+"""
+import json
+import os
+import re
+import sys
+
+argv = sys.argv[1:]
+source = ""
+for index, token in enumerate(argv[:-1]):
+    if token in ("-e", "--eval"):
+        source = argv[index + 1]
+
+match = re.search(r"const CFG = (\\{.*?\\});", source, re.S)
+cfg = json.loads(match.group(1)) if match else {}
+KEYS = ["loomy.device.fingerprint", "session", "theme"]
+SESSION = __SESSION__
+
+
+def report(payload):
+    path = cfg.get("report")
+    if path:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload))
+    print(json.dumps(payload))
+
+
+if os.environ.get("FAKE_RUNNER_FAIL") == "1":
+    report({"ok": False, "reason": "sdk_missing"})
+    sys.exit(0)
+
+phase = cfg.get("phase")
+if phase == "close":
+    report({"ok": True, "phase": "close"})
+    sys.exit(0)
+if phase == "open":
+    report({"ok": True, "phase": "open"})
+    sys.exit(0)
+
+key = cfg.get("key") or ""
+if not key or key != "session":
+    report({"ok": False, "reason": "key_not_found", "keys": KEYS})
+    sys.exit(0)
+
+out = cfg.get("out") or ""
+if not out:
+    report({"ok": False, "reason": "runner_failed"})
+    sys.exit(0)
+
+with open(out, "w", encoding="utf-8") as handle:
+    handle.write(SESSION)
+report({"ok": True, "phase": "read"})
+'''
+
+
 class ServerCase(unittest.TestCase):
     module_name = "loomy_checkin"
 
@@ -119,6 +179,7 @@ class ServerCase(unittest.TestCase):
         os.environ["LOOMY_CHECKIN_STATE_DIR"] = str(self.state_dir)
         os.environ.pop("LOOMY_SESSION", None)
         os.environ.pop("LOOMY_SESSION_FILE", None)
+        self._saved_path = os.environ.get("PATH", "")
         self._saved_url = self.lc.FIRST_LOGIN_URL
         self.lc.FIRST_LOGIN_URL = self.url
         self._saved_build_opener = self.lc.build_opener
@@ -132,9 +193,29 @@ class ServerCase(unittest.TestCase):
             )
         return self._saved_build_opener(allowed_host or "127.0.0.1")
 
+    def install_fake_runner(self, session_value="FakeBrowserSession0123456789"):
+        """Put a fake `ego-browser` first on PATH and return its directory."""
+        bin_dir = pathlib.Path(self.tmp.name) / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        runner = bin_dir / "ego-browser"
+        runner.write_text(
+            FAKE_RUNNER_SOURCE.replace("__SESSION__", repr(session_value)),
+            encoding="utf-8",
+        )
+        runner.chmod(0o755)
+        os.environ["PATH"] = str(bin_dir) + os.pathsep + self._saved_path
+        return bin_dir
+
+    def hide_runner(self):
+        """Point PATH at an empty directory so `shutil.which` finds nothing."""
+        empty = pathlib.Path(self.tmp.name) / "emptybin"
+        empty.mkdir(parents=True, exist_ok=True)
+        os.environ["PATH"] = str(empty)
+
     def tearDown(self):
         self.lc.FIRST_LOGIN_URL = self._saved_url
         self.lc.build_opener = self._saved_build_opener
+        os.environ["PATH"] = self._saved_path
         self.tmp.cleanup()
         for key in ENV_KEYS:
             os.environ.pop(key, None)

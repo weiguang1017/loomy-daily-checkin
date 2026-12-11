@@ -4,9 +4,9 @@
   "display_name": "Loomy 每日积分签到助手",
   "display_name_zh": "Loomy 每日积分签到助手",
   "display_name_en": "Loomy Daily Points Check-in",
-  "description": "Cross-client Agent Skill that sends one Loomy daily first-login request per day using a user-supplied session. The endpoint is an unofficial interface recorded by a third-party project, not published or confirmed by Loomy; results are not guaranteed. Standard library only.",
-  "description_zh": "跨客户端 Agent 技能：默认用用户自己提供的 session 发送每日一次 Loomy 首登积分请求，并如实回报状态。所调接口来自第三方项目记录，不是 Loomy 官方公开接口，也未获 Loomy 官方确认；不保证积分到账，请以官方客户端展示为准。不收短信验证码、不在对话里索要凭证、不做多账号批量请求。",
-  "description_en": "Cross-client Agent Skill that sends one Loomy daily first-login request per day using a user-supplied session, then reports honest states. The endpoint is an unofficial interface recorded by a third-party project and is not published or confirmed by Loomy, so points are not guaranteed and the official client is authoritative. No SMS codes, no credential requests in conversation, no multi-account loops.",
+  "description": "Cross-client Agent Skill that sends one Loomy daily first-login request per day using a user-supplied session, and can optionally guide the user through the official web login and read the session from that page's own localStorage after the user confirms. The endpoint is an unofficial interface recorded by a third-party project, not published or confirmed by Loomy; results are not guaranteed. Standard library only.",
+  "description_zh": "跨客户端 Agent 技能：默认用用户自己提供的 session 发送每日一次 Loomy 首登积分请求，并如实回报状态；可选地在浏览器中引导用户自行完成官方网页版登录，用户确认后读取该页面自身 localStorage 的登录态。所调接口来自第三方项目记录，不是 Loomy 官方公开接口，也未获 Loomy 官方确认；不保证积分到账，请以官方客户端展示为准。不读 cookie、不碰登录表单、不收短信验证码、不做多账号批量请求。",
+  "description_en": "Cross-client Agent Skill that sends one Loomy daily first-login request per day using a user-supplied session and reports honest states; it can optionally guide the user through the official web login and read the session from that page's own localStorage after the user confirms. The endpoint is an unofficial interface recorded by a third-party project and is not published or confirmed by Loomy, so points are not guaranteed and the official client is authoritative. No cookie access, no login form fields, no SMS codes, no multi-account loops.",
   "license": "MIT",
   "homepage": "https://github.com/weiguang1017/loomy-daily-checkin",
   "keywords": [
@@ -20,16 +20,24 @@
     "cli": {
       "command": "python3",
       "args": ["bin/run.py"],
-      "subcommands": ["status", "checkin", "doctor", "login", "from-browser"],
+      "subcommands": ["status", "checkin", "doctor", "login", "save-session"],
       "json_flag": "--json",
       "default_subcommand": "status"
     },
-    "module": "scripts/loomy_checkin.py"
+    "module": "scripts/loomy_checkin.py",
+    "browser_script": "scripts/browser_login.js"
   },
   "requirements": {
     "python": ">=3.9",
     "runtime_dependencies": [],
-    "optional_dependencies": []
+    "optional_dependencies": [
+      {
+        "name": "ego-browser",
+        "used_by": "login",
+        "required": false,
+        "fallback": "save-session --session-file / --session-stdin"
+      }
+    ]
   },
   "compatibility": {
     "os": ["macos", "linux", "windows"],
@@ -41,6 +49,9 @@
       "cursor",
       "gemini-cli",
       "generic-agents-md"
+    ],
+    "degraded_without_page_automation": [
+      "login -> save-session / --session-file"
     ]
   },
   "safety": {
@@ -53,6 +64,11 @@
     "stores_credentials_locally": true,
     "credential_storage": "plaintext session.json, created with mode 0600 (POSIX); on Windows only the inherited user-profile ACL applies",
     "collects_phone_or_sms": false,
+    "reads_cookies": false,
+    "bypasses_host_cookie_guard": false,
+    "reads_login_form_fields": false,
+    "builds_own_login_page": false,
+    "decrypts_system_keychains": false,
     "retries_write_requests": false,
     "multi_account": false,
     "sends_credentials_to_model_context": false

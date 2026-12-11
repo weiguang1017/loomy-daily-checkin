@@ -100,9 +100,10 @@ class ClassifyTests(unittest.TestCase):
     def test_exit_code_map_covers_every_status(self):
         for status in (
             "checked_in", "already_processed_today", "dry_run", "session_saved",
-            "session_imported", "session_missing", "session_expired",
-            "browser_session_not_found", "network_error", "rate_limited",
-            "service_rejected", "daily_attempt_limit", "unknown_result", "config_error",
+            "client_login_required", "session_missing", "session_expired",
+            "session_key_not_found", "login_flow_unavailable", "network_error",
+            "rate_limited", "service_rejected", "daily_attempt_limit",
+            "unknown_result", "config_error",
         ):
             self.assertIn(status, lc.STATUS_EXIT, status)
 
@@ -137,6 +138,24 @@ class SessionTests(support.ServerCase):
         token, source = lc.resolve_session()
         self.assertEqual(token, "file-session-value-abc")
         self.assertEqual(source, "local session file")
+
+    def test_explicit_session_file_argument(self):
+        path = pathlib.Path(self.tmp.name) / "mine.txt"
+        path.write_text("file-source-session-value\n", encoding="utf-8")
+        token, source = lc.resolve_session(session_file=str(path))
+        self.assertEqual(token, "file-source-session-value")
+        self.assertEqual(source, "session file")
+
+    def test_session_file_accepts_json_object(self):
+        path = pathlib.Path(self.tmp.name) / "mine.json"
+        path.write_text(json.dumps({"session": "json-file-session-value"}), encoding="utf-8")
+        token, _ = lc.resolve_session(session_file=str(path))
+        self.assertEqual(token, "json-file-session-value")
+
+    def test_missing_explicit_session_file(self):
+        token, reason = lc.resolve_session(session_file=str(pathlib.Path(self.tmp.name) / "nope"))
+        self.assertIsNone(token)
+        self.assertIn("not found", reason)
 
     def test_missing_session_file(self):
         token, reason = lc.resolve_session()

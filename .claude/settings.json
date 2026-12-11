@@ -13,7 +13,8 @@
       "Bash(python3 bin/run.py checkin:*)",
       "Bash(python3 bin/run.py doctor:*)",
       "Bash(python3 bin/run.py login:*)",
-      "Bash(python3 bin/run.py from-browser:*)",
+      "Bash(python3 bin/run.py login:*)",
+      "Bash(python3 bin/run.py save-session:*)",
       "Bash(python3 scripts/loomy_checkin.py:*)"
     ],
     "deny": [

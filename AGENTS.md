@@ -11,48 +11,73 @@
 ## 唯一入口
 
 ```bash
-python3 bin/run.py <status|checkin|doctor|login|from-browser> [--json]
+python3 bin/run.py <status|checkin|doctor|login|save-session> [--json]
 ```
 
 - `status`：只做本地检测，不联网（默认动作）。
 - `checkin`：每日一次请求；命中当日本地标记则直接返回 `already_processed_today`。
-- `doctor`：自检 Python 版本、客户端、session、配置/状态目录可写性。
-- `login`：把用户给的 session 存到 `~/.config/loomy-daily-checkin/session.json`（0600）。
-- `from-browser`：**仅当用户明确要求**时，从白名单浏览器的 localStorage 取 session。
+- `doctor`：自检 Python 版本、客户端、session、浏览器引导登录可用性、目录可写性。
+- `login`：**浏览器引导登录**（需宿主提供页面自动化能力）。
+- `save-session`：把用户已有的 session 从文件 / stdin 存到 0600 本地文件（通用路径）。
 
-统一加 `--json` 获取机器可读输出。
+## 宿主能力差异（必读，M13）
+
+| 宿主能力 | 可用路径 |
+|---|---|
+| 有页面自动化（ego-browser） | `login`（推荐）或 `save-session` |
+| **无页面自动化**（Codex CLI / Cursor / Gemini CLI 等） | **必须降级到** `save-session --session-file` / `save-session --session-stdin` |
+
+无能力时 `login` 会返回 `login_flow_unavailable`（exit 2）并给出降级指引。**不得假装跨宿主都支持 `login`。**
+
+## session 来源（单账号，按优先级）
+
+1. `--session-file <path>`：用户自己保存的文件（裸值或含 `session` 字段的 JSON）
+2. `--session-stdin`：从 stdin 读一行，不回显、不进 shell 历史
+3. `--session <value>`：**不推荐**（明文进 shell 历史、命令回显、进程列表、调度日志），仅临时测试
+4. `LOOMY_SESSION`：仅临时使用
+5. `~/.config/loomy-daily-checkin/session.json`（0600）
+
+**不存在多账号入口。** 任何"把多个 session 拼起来批量跑"的写法都属于禁止行为。
 
 ## 退出码契约
 
 | 码 | 状态 | 客户端应如何反应 |
 |---|---|---|
-| 0 | `checked_in` / `already_processed_today` / `dry_run` | 展示结果 |
-| 2 | `session_missing` / `session_expired` / `browser_session_not_found` | 引导用户在网页版自行登录后运行 `login`；不要索要手机号或验证码 |
+| 0 | `checked_in` / `already_processed_today` / `dry_run` / `session_saved` | 展示结果 |
+| 2 | `client_login_required` | 引导用户登录后运行 `login` 或 `save-session`；不要索要手机号或验证码 |
+| 2 | `session_expired` | 引导重新登录并更新 session；技能不自动续期 |
+| 2 | `session_key_not_found` | 展示 key 名列表，引导用 `--session-key` 重跑或手动复制 |
+| 2 | `login_flow_unavailable` | 宿主无页面自动化，改用 `save-session` / `--session-file` |
 | 3 | `network_error` | 报告未确认，不自动重放 |
 | 4 | `rate_limited` / `service_rejected` / `daily_attempt_limit` | 报告并停止 |
 | 5 | `unknown_result` | 建议到官方客户端核实 |
 | 6 | `config_error` | 修正调用方式 |
 
-## session 来源（单账号，只有三条）
-
-1. `--session <值>`：一次性使用，不落盘
-2. 环境变量 `LOOMY_SESSION`：仅临时使用（会进进程环境，可能被 `ps e` 或调度日志捕获）
-3. `~/.config/loomy-daily-checkin/session.json`（0600）：长期推荐路径
-
-三条都拿不到就返回 `session_missing`（exit 2）。技能**不会**自动登录、不会自动续期、不会自行获取新 session。
-
-**不存在多账号入口。** 任何"把多个 session 拼起来批量跑"的写法都属于禁止行为。
-
 ## 硬性约束
 
-1. 不得向用户索取手机号、短信验证码、session、cookie 或 token（用户已在别处拿到 session 并主动给出时，用 `login` 存入即可）。
-2. 不得实现多账号循环；不得对同一账号每日发起超过 3 次网络尝试（技能内已强制）。
-3. 不得在定时任务里加 `--force`；不得安装常驻进程或写 cron/launchd/systemd。
-4. 不得自动重试 POST；重试策略交给调度器（按退出码决定）。
-5. 不得把 `network_error` / `unknown_result` / `session_missing` / `already_processed_today` 描述成"领取成功"。
-6. 输出中不得包含 session 的任何片段（包括长度与前 4 位）、cookie、手机号、用户 ID 或原始响应。
-7. 不得读取浏览器 `Cookies` / `Login Data` / `History` / `Web Data` / `Bookmarks`；不得解 Keychain / DPAPI / libsecret。
-8. `--consent-unofficial-api` 自 2.0 起是**接受即忽略**的废弃参数，仅为兼容用户已配好的定时任务；不要用它当门槛。
+1. **不得在用户未要求时调用 `login`**；`checkin` 无 session 时不得自动串 `login`。
+2. 不得向用户索取手机号、短信验证码、session、cookie 或 token。
+3. 不得实现多账号循环；不得对同一账号每日发起超过 3 次网络尝试（技能内已强制）。
+4. 不得在定时任务里加 `--force`；不得安装常驻进程或写 cron/launchd/systemd。
+5. 不得自动重试 POST；重试策略交给调度器（按退出码决定）。
+6. 不得把 `network_error` / `unknown_result` / `client_login_required` 描述成"领取成功"。
+7. 输出中不得包含 session 的任何片段（包括长度与前 4 位）、cookie、手机号、用户 ID 或原始响应。
+8. **不得读取或绕过 cookie**：宿主对 CDP 读 cookie 设有安全闸门，遵守它，不换 CDP 域、不 hook 页面 fetch/XHR/WebSocket、不读磁盘 cookie 库。
+9. 不得读浏览器 `Cookies` / `Login Data` / `History` / `Web Data` / `Bookmarks`；不得解 Keychain / DPAPI / libsecret。
+10. **禁止自建登录页 / 代理页 / 表单收集凭证**（M14）。
+11. `--consent-unofficial-api` 自 2.0 起是**接受即忽略**的废弃参数，仅为兼容用户已配好的定时任务；不要用它当门槛。
+
+## `login` 的执行要求（9 条）
+
+1. 只按已知 key 名精确取值；禁止遍历 localStorage 输出全部内容；最多输出 key **名**列表，永不输出 value（含长度与前 4 位）。
+2. 只读本次自己打开的页面，不碰用户其他标签页 / profile / 浏览器实例，不跨 origin。
+3. 必须等用户**显式确认**已登录后才读（交互终端按回车，或用户明确说已登录后加 `--confirm-login-done`）。不轮询、不检测输入框。
+4. 不读、不填、不提交手机号框 / 验证码框 / 提交按钮。
+5. 不自建登录页、不起本地 HTTP 服务、不做代理页或套壳页。
+6. session 不进 stdout/stderr/`--json`/日志；落盘 0600 并打印 3 行明文警告。
+7. key 取不到 → `session_key_not_found`（exit 2）+ 手动复制指引。
+8. `login` 不发签到请求。
+9. `login` 不被自动调用。
 
 ## 每日节流（技能内已实现）
 
@@ -63,21 +88,19 @@ python3 bin/run.py <status|checkin|doctor|login|from-browser> [--json]
 | 429 / 5xx / 超时 | 当日终止，不内建重试 |
 | 频率策略 | 每日一次、固定低频 |
 
-## from-browser 禁令
-
-**agent 不得在用户未要求时调用 `from-browser`**，不得把它接成 `checkin` 的自动回退。用户没提"从浏览器取"，就不要用。使用时只读、只认 `loomy.xunfei.cn` 一个 origin、只探白名单浏览器与固定 profile 路径、不递归扫描用户目录、不解密、不写 profile、输出不含 session 任何片段（含长度与前 4 位）。
-
 ## 兼容性
 
 - Python ≥ 3.9，仅标准库，无需 `pip install`。
 - 路径用 `pathlib`，兼容 Windows 反斜杠与中文路径。
 - 网络层 `urllib` + `ssl.create_default_context()`，强制证书校验，跨主机重定向被拒绝。
-- 无 ANSI 颜色、无交互提示，适合管道与非 TTY 环境。
-- 不使用 `subprocess`、不使用 `shell=True`、不需要管理员权限。
+- `subprocess` 仅用于以**固定参数列表**（`shell=False`）调用宿主的 `ego-browser`，不拼接 shell 字符串，不传用户输入以外的内容。
+- 无 ANSI 颜色、无交互提示（`login` 除外：仅在交互终端等待一次回车），无 TTY 时也能跑完。
+- 不需要管理员权限。
 
 ## 已知限制
 
 - 接口非官方公开 API，可能随时变更或失效；不保证积分到账。
+- `login` 需要宿主提供页面自动化能力；无能力时必须降级。
 - Windows 下 `session.json` 的 0600 不等同于 ACL：该文件仅受用户目录继承 ACL 保护。
 - 每次成功只记录日期，不存凭证、不存响应副本。
 - 不覆盖新手任务、邀请奖励、余额查询、邀请码兑换。

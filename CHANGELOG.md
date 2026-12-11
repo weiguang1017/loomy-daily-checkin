@@ -12,19 +12,20 @@
 
 ### 新增
 
-- `login` 子命令：把用户提供的 session 存到 `~/.config/loomy-daily-checkin/session.json`（创建即 0600）。
-- `from-browser` 子命令：仅当用户明确要求时，从白名单浏览器 localStorage 读取 `loomy.xunfei.cn` 的 session。只读、不解密、不写 profile、输出不含 session 任何片段（含长度与前 4 位）。
+- `login` 子命令（**浏览器引导登录**）：用宿主的页面自动化能力（ego-browser）打开官方网页版登录页，**用户自己在浏览器里输入手机号与验证码**，用户显式确认后才读取**该页面自身** localStorage 中指定键的值并落盘 0600。只按已知 key 名精确取值；key 名未知时只输出 key **名**列表并返回 `session_key_not_found`，不遍历、不猜；不读 cookie、不碰登录表单、不轮询登录态、不自建页面、不发签到请求、不被自动调用。
+- `save-session` 子命令（**通用路径**）：从 `--session-file` / stdin 读取用户已有的裸 session 并落盘 0600，供无页面自动化能力的宿主使用。
+- `--session-file` / `--session-stdin` 作为推荐来源；`--session <值>` 保留但标注"明文会进入 shell 历史与进程列表，仅临时测试用"。
 - `--dry-run`：预演，不发请求，exit 0。
 - 免责声明机制：首次运行展示 4 行完整声明并写 `ack.json`（只存 `disclaimer_version`、`acknowledged_at`）；`DISCLAIMER_VERSION` 变更后旧 ack 自动失效重展示。
 - 人类可读输出末行固定提示句；`--json` 每次输出必含 `unofficial_api: true` 与 `disclaimer`。
 - 每日节流：成功请求 ≤ 1 次（`last-success.json`）；网络尝试硬上限 3 次（`daily-attempts.json` 跨进程持久化）；429 / 5xx / 超时当日终止，不内建重试。
-- 退出码新增 `session_missing`(2)、`session_expired`(2)、`browser_session_not_found`(2)、`rate_limited`(4)、`daily_attempt_limit`(4)。
+- 退出码新增 `client_login_required`(2)、`session_expired`(2)、`session_key_not_found`(2)、`login_flow_unavailable`(2)、`rate_limited`(4)、`daily_attempt_limit`(4)。（`session_missing` 保留为同义别名。）
 
 ### 删除
 
 - 多账号能力及其环境变量（`备注|session` 形式）**已彻底移除**。多账号循环请求等于批量刷积分，属于合规红线；v2 只支持单账号，README / SKILL.md / AGENTS.md 中不再出现该变量。
-- `--session-file` 参数：传入时返回 `config_error`(6) 并提示改用 `login`。
-- v1 结果的 `client_login_required` / `session_invalid` / `safe_mode_only` 状态名，分别由 `session_missing` / `session_expired` / （移除）取代。
+- 早期设计里的「从浏览器 LevelDB 磁盘提取 session」（`from-browser`）**整体删除**：读浏览器 profile 取登录态在形态上接近凭证窃取，风险等级最高。改为 `login` 浏览器引导流 + `save-session` 通用路径。
+- v1 的 `session_invalid` / `safe_mode_only` 状态名同样移除，由 `session_expired` 与默认发请求取代。
 
 ### 安全
 
@@ -32,12 +33,15 @@
 - Windows 限制如实写明：`os.chmod` 只切换只读位，该文件仅受用户目录继承 ACL 保护，不等同于 0600。
 - `session.json` 只存 `session`、可选 `label`、`saved_at`、可选 `expire_hint`；不存手机号、uid、cookie、验证码、原始响应或完整 Authorization 头。
 - `.claude/settings.json` 新增 denylist：`Cookies`、`Login Data*`、`History`、`Web Data`、`Bookmarks`、`*.keychain*`、`Keychains/**`、`~/.ssh/**`。
-- 文档明确 `LOOMY_SESSION` 会进入进程环境，可被同进程/`ps e`/调度日志捕获，仅作临时使用。
+- 文档明确 `LOOMY_SESSION` 与 `--session` 会分别进入进程环境 / shell 历史，仅作临时使用。
+- **遵守宿主安全策略，不获取 cookie**：宿主对 CDP 读 cookie 有安全闸门，本项目不换 CDP 域、不 hook 页面 fetch/XHR/WebSocket、不读磁盘 cookie 库、不解 Keychain / DPAPI / libsecret（新增条款）。
+- **禁止自建登录页 / 代理页 / 表单收集凭证**（新增条款，M14）。
+- **M13 依赖如实声明**：`login` 仅在宿主提供页面自动化时可用；无能力的宿主（Codex CLI / Cursor / Gemini CLI）必须降级到 `save-session`，`login` 返回 `login_flow_unavailable`。不假装跨宿主都支持（新增条款）。
 
 ### 测试
 
-- 82 项离线测试（本地 `http.server` mock），v1 的 31 项等价用例继续覆盖，新增：默认发请求、废弃参数兼容、`--dry-run` 零请求、退出码契约、每日尝试上限、ack 版本化、`--json` 必含字段、末行固定提示、凭证零泄露（含长度与前 4 位）、文件 0600、`from-browser` 白名单与零片段输出。
-- 夹具新增硬护栏：`build_opener` 只允许 `127.0.0.1` / `localhost`，任何指向真实主机的请求直接抛 `AssertionError`，防止测试误打线上接口。
+- 96 项离线测试（本地 `http.server` mock + 假 `ego-browser`），v1 的 31 项等价用例继续覆盖，新增：默认发请求、废弃参数兼容、`--dry-run` 零请求、退出码契约、每日尝试上限、ack 版本化、`--json` 必含字段、末行固定提示、凭证零泄露（含长度与前 4 位）、文件 0600、`login` 三种结局、`save-session` 全路径、`login` 不发签到请求、页面脚本零 cookie 调用。
+- 夹具新增硬护栏：`build_opener` 只允许 `127.0.0.1` / `localhost`，任何指向真实主机的请求直接抛 `AssertionError`；`ego-browser` 由假脚本替代，测试不打开任何真实浏览器。
 
 ## 1.0.0 — 2026-12-11
 

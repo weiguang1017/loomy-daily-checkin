@@ -1,8 +1,10 @@
 """v2.0.0 behaviour tests: default network path, exit-code contract, disclaimer
-acknowledgement, daily attempt cap, credential hygiene and the opt-in
-`from-browser` helper.
+acknowledgement, daily attempt cap, credential hygiene, browser-guided `login`
+and the universal `save-session` fallback.
 
-Everything is offline: the local mock server stands in for the Loomy endpoint.
+Everything is offline: the local mock server stands in for the Loomy endpoint and
+a fake `ego-browser` stands in for the host's page-automation runner. No real
+browser is opened and no cookie database is ever touched.
 """
 from __future__ import annotations
 
@@ -36,6 +38,12 @@ def run(args):
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = lc.main(args)
     return code, out.getvalue(), err.getvalue()
+
+
+def assert_no_secret(testcase, text, label="text"):
+    testcase.assertNotIn(SECRET, text, "secret leaked into %s" % label)
+    testcase.assertNotIn(SECRET[:4], text, "secret prefix leaked into %s" % label)
+    testcase.assertNotIn(str(len(SECRET)), text, "secret length leaked into %s" % label)
 
 
 class DefaultNetworkTests(support.ServerCase):
@@ -96,13 +104,18 @@ class DefaultNetworkTests(support.ServerCase):
 class ExitCodeContractTests(support.ServerCase):
     module_name = "loomy_checkin_v2"
 
-    def test_session_missing_is_two_not_three(self):
+    def test_no_session_returns_client_login_required_exit_two(self):
         code, out, _ = run(["checkin", "--json"])
         payload = json.loads(out)
         self.assertEqual(code, 2)
-        self.assertEqual(payload["status"], "session_missing")
+        self.assertEqual(payload["status"], "client_login_required")
         self.assertFalse(payload["network_request_sent"])
         self.assertEqual(support.Handler.posts, [])
+
+    def test_no_session_message_does_not_auto_chain_login(self):
+        _, out, _ = run(["checkin", "--json"])
+        message = json.loads(out)["message"]
+        self.assertIn("不会自动串起登录流程", message)
 
     def test_session_expired_is_two(self):
         self.respond(200, {"code": "100002", "desc": "登录已失效"})
@@ -151,12 +164,6 @@ class ExitCodeContractTests(support.ServerCase):
         support.Handler.posts = []
         run(["checkin", "--json", "--force"])
         self.assertEqual(support.Handler.posts, [])
-
-    def test_removed_session_file_flag_returns_config_error(self):
-        code, out, _ = run(["checkin", "--session-file", "/tmp/x.json", "--json"])
-        self.assertEqual(code, 6)
-        self.assertEqual(json.loads(out)["status"], "config_error")
-        self.assertIn("login", json.loads(out)["message"])
 
 
 class DisclaimerTests(support.ServerCase):
@@ -212,6 +219,44 @@ class DisclaimerTests(support.ServerCase):
             self.assertEqual(last, lc.TAIL_NOTE, args)
 
 
+class SessionSourceTests(support.ServerCase):
+    module_name = "loomy_checkin_v2"
+
+    def test_session_file_source_is_used_for_checkin(self):
+        self.respond(200, {"code": "000000"})
+        path = pathlib.Path(self.tmp.name) / "mine.txt"
+        path.write_text(SECRET, encoding="utf-8")
+        code, out, _ = run(["checkin", "--json", "--session-file", str(path)])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["session_source"], "session file")
+        self.assertEqual(support.Handler.seen_headers.get("token"), SECRET)
+
+    def test_session_stdin_source_is_used_for_checkin(self):
+        self.respond(200, {"code": "000000"})
+        with mock.patch.object(sys, "stdin", io.StringIO(SECRET + "\n")):
+            code, out, _ = run(["checkin", "--json", "--session-stdin"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["session_source"], "stdin")
+        self.assertEqual(support.Handler.seen_headers.get("token"), SECRET)
+
+    def test_empty_stdin_returns_login_required(self):
+        with mock.patch.object(sys, "stdin", io.StringIO("")):
+            code, out, _ = run(["checkin", "--json", "--session-stdin"])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["status"], "client_login_required")
+
+    def test_session_flag_help_warns_about_shell_history(self):
+        helptext = lc.build_parser().format_help()
+        self.assertIn("--session-file", helptext)
+        self.assertIn("--session-stdin", helptext)
+        self.assertIn("shell history", helptext)
+        self.assertIn("discouraged", helptext)
+
+    def test_help_contains_no_realistic_token_example(self):
+        helptext = lc.build_parser().format_help()
+        self.assertNotIn("eyJ", helptext)
+
+
 class CredentialHygieneTests(support.ServerCase):
     module_name = "loomy_checkin_v2"
 
@@ -225,31 +270,22 @@ class CredentialHygieneTests(support.ServerCase):
         human_code, human_out, human_err = run(["checkin", "--force", "--session", SECRET])
         self.assertEqual(human_code, 0)
 
-        haystack = "\n".join((out, err, human_out, human_err))
-        self.assertNotIn(SECRET, haystack)
-        self.assertNotIn(SECRET[:4], haystack)
-        self.assertNotIn(str(len(SECRET)), haystack, "length must not leak either")
+        for label, text in (("json stdout", out), ("json stderr", err),
+                            ("human stdout", human_out), ("human stderr", human_err)):
+            assert_no_secret(self, text, label)
 
         for path in sorted(self.config_dir.glob("*")) + sorted(self.state_dir.glob("*")):
             if path.is_file():
                 blob = path.read_text(encoding="utf-8", errors="replace")
-                self.assertNotIn(SECRET, blob, "leaked into %s" % path.name)
+                assert_no_secret(self, blob, path.name)
 
-    def test_login_output_contains_no_secret(self):
-        code, out, err = run(["login", "--session", SECRET])
-        self.assertEqual(code, 0)
-        for text in (out, err):
-            self.assertNotIn(SECRET, text)
-            self.assertNotIn(SECRET[:4], text)
-        self.assertIn("明文", out)
-
-    def test_session_file_is_created_0600(self):
+    def test_session_file_created_0600(self):
         if os.name == "nt":
             self.skipTest("POSIX mode bits are not meaningful on Windows")
         path = lc.save_session(SECRET)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
-    def test_ack_and_attempt_files_are_created_0600(self):
+    def test_ack_and_attempt_files_created_0600(self):
         if os.name == "nt":
             self.skipTest("POSIX mode bits are not meaningful on Windows")
         lc.write_ack()
@@ -295,92 +331,172 @@ class CredentialHygieneTests(support.ServerCase):
         self.assertNotIn(LEGACY_MULTI_ACCOUNT_VAR, source)
         self.assertNotIn("multi", source.lower())
 
-    def test_login_without_value_is_config_error(self):
+
+class LoginFlowTests(support.ServerCase):
+    module_name = "loomy_checkin_v2"
+
+    BROWSER_SESSION = "FakeBrowserSession0123456789"
+
+    def test_runner_missing_returns_login_flow_unavailable(self):
+        self.hide_runner()
+        code, out, _ = run(["login", "--json", "--confirm-login-done"])
+        payload = json.loads(out)
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["status"], "login_flow_unavailable")
+        self.assertFalse(payload["runner_found"])
+
+    def test_open_phase_failure_returns_login_flow_unavailable(self):
+        self.install_fake_runner(self.BROWSER_SESSION)
+        with mock.patch.dict(os.environ, {"FAKE_RUNNER_FAIL": "1"}):
+            code, out, _ = run(["login", "--json", "--confirm-login-done"])
+        payload = json.loads(out)
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["status"], "login_flow_unavailable")
+        self.assertIn("sdk_missing", payload["message"])
+
+    def test_runner_missing_guides_to_save_session(self):
+        self.hide_runner()
+        _, out, _ = run(["login", "--json", "--confirm-login-done"])
+        self.assertIn("save-session", json.loads(out)["message"])
+
+    def test_no_confirmation_in_non_tty_is_config_error(self):
+        self.install_fake_runner(self.BROWSER_SESSION)
         with mock.patch.object(sys, "stdin", io.StringIO("")):
             code, out, _ = run(["login", "--json"])
         self.assertEqual(code, 6)
         self.assertEqual(json.loads(out)["status"], "config_error")
 
+    def test_unknown_key_reports_key_names_only(self):
+        self.install_fake_runner(self.BROWSER_SESSION)
+        code, out, _ = run(["login", "--json", "--confirm-login-done"])
+        payload = json.loads(out)
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["status"], "session_key_not_found")
+        self.assertIn("session", payload["key_names"])
+        self.assertIn("loomy.device.fingerprint", payload["key_names"])
+        assert_no_secret(self, out, "key listing")
+        self.assertNotIn(self.BROWSER_SESSION[:4], out)
 
-class FromBrowserTests(support.ServerCase):
+    def test_key_flow_saves_session_at_0600(self):
+        self.install_fake_runner(self.BROWSER_SESSION)
+        code, out, err = run(["login", "--json", "--confirm-login-done",
+                              "--session-key", "session"])
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["status"], "session_saved")
+        self.assertFalse(payload["network_request_sent"])
+        stored = json.loads((self.config_dir / "session.json").read_text())
+        self.assertEqual(stored["session"], self.BROWSER_SESSION)
+        for text in (out, err):
+            self.assertNotIn(self.BROWSER_SESSION, text)
+            self.assertNotIn(self.BROWSER_SESSION[:4], text)
+        if os.name != "nt":
+            mode = stat.S_IMODE((self.config_dir / "session.json").stat().st_mode)
+            self.assertEqual(mode, 0o600)
+
+    def test_human_login_output_carries_three_warnings(self):
+        self.install_fake_runner(self.BROWSER_SESSION)
+        code, out, _ = run(["login", "--confirm-login-done", "--session-key", "session"])
+        self.assertEqual(code, 0)
+        for warning in lc.CREDENTIAL_WARNINGS:
+            self.assertIn(warning, out)
+        self.assertIn(lc.TAIL_NOTE, out)
+
+    def test_login_never_sends_a_checkin_request(self):
+        self.install_fake_runner(self.BROWSER_SESSION)
+        self.respond(200, {"code": "000000"})
+        run(["login", "--json", "--confirm-login-done", "--session-key", "session"])
+        self.assertEqual(support.Handler.posts, [], "login must not call the check-in endpoint")
+
+    def test_login_does_not_touch_login_form_fields(self):
+        source = (support.ROOT / "scripts" / "browser_login.js").read_text(encoding="utf-8")
+        for forbidden in ("document.cookie", "page.cdp(", "getAllCookies",
+                          "input[name", "querySelector('input", "fetch(", "XMLHttpRequest"):
+            self.assertNotIn(forbidden, source, "browser_login.js must not use %r" % forbidden)
+
+    def test_browser_script_opens_official_login_page_only(self):
+        source = (support.ROOT / "scripts" / "browser_login.js").read_text(encoding="utf-8")
+        self.assertIn("localStorage", source)
+        self.assertIn("Object.keys", source)
+        self.assertIn("0o600", source)
+        # ego-browser runs scripts in an ESM Node runtime: no `require`.
+        self.assertNotIn("require(", source)
+        self.assertNotIn("page.cdp", source)
+
+    def test_browser_script_shape_matches_ego_runtime(self):
+        """Three constraints discovered against the real ego-browser CLI."""
+        source = (support.ROOT / "scripts" / "browser_login.js").read_text(encoding="utf-8")
+        # A leading shebang makes the -e payload evaluate as a classic script,
+        # so `await` degrades to an identifier ("await is not defined").
+        self.assertFalse(source.lstrip().startswith("#!"))
+        # Top-level await is the only thing ego waits for; bare IIFE exits early.
+        self.assertIn("await (async () => {", source)
+        # ego swallows stdout after an await, so the report must be a file.
+        self.assertIn('CFG.report', source)
+        self.assertIn("node:fs/promises", source)
+
+    def test_rendered_script_carries_paths_but_no_secret(self):
+        rendered = lc._render_script("open", "session", pathlib.Path("/tmp/x.out"),
+                                     pathlib.Path("/tmp/x.json"), "loomy-login-test")
+        self.assertIn("/tmp/x.out", rendered)
+        self.assertIn("/tmp/x.json", rendered)
+        self.assertIn("loomy-login-test", rendered)
+        self.assertNotIn(SECRET, rendered)
+
+    def test_runtime_id_is_unique_per_attempt(self):
+        first, second = lc.new_runtime_id(), lc.new_runtime_id()
+        self.assertNotEqual(first, second)
+        self.assertTrue(first.startswith("loomy-login-"))
+
+    def test_login_writes_no_temporary_session_files(self):
+        self.install_fake_runner(self.BROWSER_SESSION)
+        run(["login", "--json", "--confirm-login-done", "--session-key", "session"])
+        leftovers = list(pathlib.Path(self.tmp.name).glob("loomy-login-*"))
+        self.assertEqual(leftovers, [], "the 0600 temp file must be removed")
+
+
+class SaveSessionTests(support.ServerCase):
     module_name = "loomy_checkin_v2"
 
-    def _fake_leveldb(self, token=b"BrowserTokenABCdef0123456789"):
-        directory = pathlib.Path(self.tmp.name) / "leveldb"
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "000005.ldb").write_bytes(
-            b"\x00\x01loomy.xunfei.cn\x00session\x00\"" + token + b"\"\x00\x00"
-        )
-        (directory / "other.ldb").write_bytes(b"\x00unrelated.example.com\x00session\x00\"x\"")
-        return directory
-
-    def test_imports_session_from_fixed_profile(self):
-        directory = self._fake_leveldb()
-        with mock.patch.object(lc, "_browser_leveldb_dirs",
-                               return_value=[("Chrome", "Default", directory)]):
-            code, out, _ = run(["from-browser", "--json"])
+    def test_save_session_from_stdin(self):
+        with mock.patch.object(sys, "stdin", io.StringIO(SECRET + "\n")):
+            code, out, err = run(["save-session", "--json", "--session-stdin"])
         self.assertEqual(code, 0)
-        payload = json.loads(out)
-        self.assertEqual(payload["status"], "session_imported")
-        self.assertEqual(payload["browser"], "Chrome")
-        self.assertEqual(payload["profile"], "Default")
+        self.assertEqual(json.loads(out)["status"], "session_saved")
         stored = json.loads((self.config_dir / "session.json").read_text())
-        self.assertEqual(stored["session"], "BrowserTokenABCdef0123456789")
-
-    def test_output_contains_no_session_fragment(self):
-        directory = self._fake_leveldb()
-        with mock.patch.object(lc, "_browser_leveldb_dirs",
-                               return_value=[("Chrome", "Default", directory)]):
-            code, out, err = run(["from-browser"])
-        self.assertEqual(code, 0)
+        self.assertEqual(stored["session"], SECRET)
         for text in (out, err):
-            self.assertNotIn("BrowserToken", text)
-            self.assertNotIn("Brow", text)
-            self.assertNotIn("0123456789", text)
+            assert_no_secret(self, text, "save-session output")
+        if os.name != "nt":
+            mode = stat.S_IMODE((self.config_dir / "session.json").stat().st_mode)
+            self.assertEqual(mode, 0o600)
 
-    def test_not_found_is_exit_two(self):
-        empty = pathlib.Path(self.tmp.name) / "emptyleveldb"
-        empty.mkdir(parents=True, exist_ok=True)
-        with mock.patch.object(lc, "_browser_leveldb_dirs",
-                               return_value=[("Chrome", "Default", empty)]):
-            code, out, _ = run(["from-browser", "--json"])
-        self.assertEqual(code, 2)
-        self.assertEqual(json.loads(out)["status"], "browser_session_not_found")
+    def test_save_session_from_file(self):
+        path = pathlib.Path(self.tmp.name) / "mine.txt"
+        path.write_text(SECRET + "\n", encoding="utf-8")
+        code, out, _ = run(["save-session", "--json", "--session-file", str(path)])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["session_origin"], "session file")
+        stored = json.loads((self.config_dir / "session.json").read_text())
+        self.assertEqual(stored["session"], SECRET)
 
-    def test_no_browser_profile_at_all_is_exit_two(self):
-        with mock.patch.object(lc, "_browser_leveldb_dirs", return_value=[]):
-            code, out, _ = run(["from-browser", "--json"])
-        self.assertEqual(code, 2)
-        self.assertEqual(json.loads(out)["matched"], False)
+    def test_save_session_without_input_is_config_error(self):
+        with mock.patch.object(sys, "stdin", io.StringIO("")):
+            code, out, _ = run(["save-session", "--json"])
+        self.assertEqual(code, 6)
+        self.assertEqual(json.loads(out)["status"], "config_error")
 
-    def test_unknown_browser_filter_reports_not_found(self):
-        directory = self._fake_leveldb()
-        with mock.patch.object(lc, "_browser_leveldb_dirs",
-                               return_value=[("Chrome", "Default", directory)]):
-            code, out, _ = run(["from-browser", "--browser", "firefox", "--json"])
-        self.assertEqual(code, 2)
+    def test_save_session_missing_file_is_config_error(self):
+        code, out, _ = run(["save-session", "--json",
+                            "--session-file", str(pathlib.Path(self.tmp.name) / "nope")])
+        self.assertEqual(code, 6)
+        self.assertIn("not found", json.loads(out)["message"])
 
-    def test_scan_never_returns_origin_itself(self):
-        directory = pathlib.Path(self.tmp.name) / "onlyorigin"
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "000001.log").write_bytes(b"\x00loomy.xunfei.cn\x00session\x00\"loomy\"")
-        self.assertIsNone(lc._scan_leveldb(directory))
-
-    def test_from_browser_writes_file_0600(self):
-        if os.name == "nt":
-            self.skipTest("POSIX mode bits are not meaningful on Windows")
-        directory = self._fake_leveldb()
-        with mock.patch.object(lc, "_browser_leveldb_dirs",
-                               return_value=[("Chrome", "Default", directory)]):
-            run(["from-browser", "--json"])
-        self.assertEqual(stat.S_IMODE((self.config_dir / "session.json").stat().st_mode), 0o600)
-
-    def test_from_browser_ignores_unrelated_origins(self):
-        directory = pathlib.Path(self.tmp.name) / "unrelated"
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "000002.ldb").write_bytes(
-            b"\x00other.example.com\x00session\x00\"OtherTokenValue0123456789\"\x00")
-        self.assertIsNone(lc._scan_leveldb(directory))
+    def test_save_session_accepts_discouraged_flag(self):
+        code, _, _ = run(["save-session", "--json", "--session", SECRET])
+        self.assertEqual(code, 0)
+        stored = json.loads((self.config_dir / "session.json").read_text())
+        self.assertEqual(stored["session"], SECRET)
 
 
 class StatusReportTests(support.ServerCase):
@@ -396,6 +512,14 @@ class StatusReportTests(support.ServerCase):
         self.assertEqual(payload["session_source"], "local session file")
         self.assertEqual(payload["daily_attempt_limit"], 3)
         self.assertEqual(payload["version"], "2.0.0")
+
+    def test_status_reports_browser_login_availability(self):
+        self.hide_runner()
+        _, out, _ = run(["status", "--json"])
+        self.assertFalse(json.loads(out)["browser_login_available"])
+        self.install_fake_runner()
+        _, out, _ = run(["status", "--json"])
+        self.assertTrue(json.loads(out)["browser_login_available"])
 
     def test_status_does_not_create_ack(self):
         run(["status", "--json"])

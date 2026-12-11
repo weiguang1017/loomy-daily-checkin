@@ -21,7 +21,7 @@
 本项目在这些条件下才被认为可用（当前版本已满足）：
 
 1. 调用方在文档与输出中如实标注"非官方接口"，并说明结果不保证。
-2. session 由用户自己准备，且只有三条来源：`--session`、`LOOMY_SESSION`、`~/.config/loomy-daily-checkin/session.json`（0600）。**单账号**，无多账号循环入口。
+2. session 由用户自己准备，来源按优先级为 `--session-file`、`--session-stdin`、`--session`（不推荐）、`LOOMY_SESSION`、`~/.config/loomy-daily-checkin/session.json`（0600）。**单账号**，无多账号循环入口。
 3. session 不会被注入模型上下文、终端输出、日志、崩溃报告、测试快照或任何持久化副本；凭证泄露测试必须存在且通过。
 4. HTTPS 证书校验开启、主机固定、跨主机重定向拒绝、连接与读取超时明确、写请求默认不重放。
 5. 对重复处理、session 失效、429、5xx、超时与异常响应给出稳定的结果映射（见下方状态契约）。
@@ -29,24 +29,30 @@
 
 任一条件不再满足时，应停用直连并回退为"引导用户使用官方客户端"。
 
-## 浏览器读取边界（`from-browser`）
+## 浏览器引导登录（`login`）的边界
 
-仅在用户明确要求"帮我从浏览器里取 session"时才允许执行，且必须同时满足 8 条：
+`login` 由用户显式要求才可执行，且必须同时满足 9 条：
 
-1. 独立子命令，不进默认流程，不被 `checkin` 自动回退调用。
-2. 只读，只认一个 origin：仅取 `loomy.xunfei.cn` 在 localStorage 中的 session 键值，不遍历该浏览器其他站点数据。
-3. 白名单浏览器 + 固定路径（Chrome / Edge / Brave / Chromium 的 `Default`、`Profile 1`–`Profile 3` 下的 `Local Storage/leveldb`），不递归扫描用户目录；路径不存在返回 `browser_session_not_found`（exit 2），不猜、不搜索。
-4. 不解密：不调 Keychain / DPAPI / libsecret；不读 `Cookies`、`Login Data`、`History`、`Web Data`、`Bookmarks`、`*.keychain`。浏览器若加密该记录，读不到就停，降级为手动粘贴。
-5. 不写浏览器 profile。若因浏览器占用必须复制，只复制单个 localStorage 相关文件到 0600 临时文件，读完立即删除；禁止整目录复制与保留副本。
-6. 输出零片段：只输出「来源浏览器 + profile 目录名 + 是否命中」。不得输出 session 任何部分，**包括长度与前 4 位**。
-7. `.claude/settings.json` 内置 denylist：`Read(**/Cookies)`、`Read(**/Login Data*)`、`Read(**/History)`、`Read(**/Web Data)`、`Read(**/Bookmarks)`、`Read(**/*.keychain*)`、`Read(**/Keychains/**)`、`Read(~/.ssh/**)`。
-8. 失败必须可降级：README 提供手动 F12 步骤，且不得使用含真实值的截图。
+1. 只按**已知 key 名**精确读取该 origin 下的 session 值；禁止遍历 localStorage 输出全部内容；诊断时最多输出 key **名**列表，永不输出任何 value（含长度、前 4 位、hash）。
+2. 只读取本次自己打开的页面；不读用户已有的其他标签页 / 其他 profile / 其他浏览器实例；不跨 origin。
+3. 只在**用户确认登录成功后**读：打开官方登录页 → 提示用户自行登录 → 用户显式确认（交互终端按回车，或用户明确说已登录后加 `--confirm-login-done`）后才取值。不轮询猜登录状态、不检测输入框内容。
+4. 不读取登录表单任何字段：手机号框、验证码框、提交按钮的值一律不读、不填、不提交、不缓存。
+5. 不得自建登录页面或代理页面：禁止起本地 HTTP 服务、弹自绘表单、套壳页收集凭证。
+6. session 不得进入 stdout / stderr / `--json` / 日志 / CHANGELOG / 测试快照；落盘即 0600；首次落盘打印 3 行明文凭证警告。
+7. key 名未知或取不到 → `session_key_not_found`（exit 2），并给出手动复制指引。不遍历、不猜测、不试探。
+8. `login` 不发签到请求：只提取 + 落盘 + 提示下一步。避免一个命令两次请求。
+9. `login` 不得被自动调用；`checkin` 无 session 时不得自动串 `login`，只返回 `client_login_required`。
 
-实现方式是读取 Chrome 系列浏览器 localStorage LevelDB 的明文块（`.log` / `.ldb` 字节级搜索 `loomy.xunfei.cn` 相关记录），这是文本读取而非解密。**尽力而为**：取不到就明确降级，不伪造。
+**cookie 禁令照旧成立。** 宿主对通过 CDP 读取 cookie 的调用设有安全闸门（会报 `Reading cookies is not allowed`）。本项目遵守该策略，不以任何方式绕过：不换 CDP 域、不 hook 页面 fetch/XHR/WebSocket 截头、不读磁盘 cookie 库、不解 Keychain / DPAPI / libsecret、不读 `Login Data` / `History` / `Web Data` / `Bookmarks`。
+
+读取页面自身 localStorage 的合法性说明：localStorage 是页面自身 JS 的公开读写 API，值是站点自己写进去的登录态；`page.evaluate` 读它等价于用户按 F12 在控制台复制该值。没有解密、没有触碰密钥库、没有突破权限位。
+
+**宿主能力差异（M13）**：`login` 只在宿主提供页面自动化（`ego-browser`）时可用。无此能力的宿主（Codex CLI / Cursor / Gemini CLI 等）必须降级到 `save-session --session-file`；此时 `login` 返回 `login_flow_unavailable`（exit 2）。
+
 
 ## 短信登录禁用
 
-参考项目的短信登录工具接受手机号/验证码并写入含 session 的本地结果文件。本项目不复用该流程：不在对话收集手机号或验证码，不生成 session，也不自行获取新 session。**本项目不使用第三方短信签名接口。** 用户须自己在网页版完成登录。
+参考项目的短信登录工具接受手机号/验证码并写入含 session 的本地结果文件。本项目不复用该流程：不在对话收集手机号或验证码，不生成 session，也不做短信自动登录。本技能只在**用户自己完成登录之后**，按用户显式要求读取页面里已有的登录态。**本项目不使用第三方短信签名接口。**
 
 ## 结果状态契约
 
@@ -55,9 +61,10 @@
 | `checked_in` | 接口返回成功业务码，当日一次请求已完成。到账仍以官方客户端为准。 |
 | `already_processed_today` | 本地当日标记命中，未发请求。 |
 | `dry_run` | 预演模式，未发请求。 |
-| `session_missing` | 三条来源都拿不到可用 session。 |
+| `client_login_required` | 五个来源都拿不到可用 session。 |
 | `session_expired` | 服务端明确拒绝当前登录态（`020002` / `100002` / 401 / 403）。需用户重新登录，技能不自动续期。 |
-| `browser_session_not_found` | `from-browser` 在白名单位置没找到。 |
+| `session_key_not_found` | `login` 在页面 localStorage 里找不到登录态字段（只回报 key 名，不含值）。 |
+| `login_flow_unavailable` | 宿主没有页面自动化能力，`login` 不可用；降级到 `save-session`。 |
 | `rate_limited` | HTTP 429。当日终止。 |
 | `service_rejected` | HTTP 5xx。当日终止。 |
 | `daily_attempt_limit` | 当日网络尝试已达 3 次上限。 |

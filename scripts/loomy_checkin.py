@@ -1,25 +1,38 @@
 #!/usr/bin/env python3
 """Loomy daily points check-in - cross-client Agent Skill entry point (v2).
 
-v2 behaviour change: the ``checkin`` sub-command sends exactly one request per
-day by default. The endpoint is *not* an official Loomy public API; it comes
-from third-party project records. Every human-readable output ends with a fixed
-notice saying so, and every ``--json`` payload carries ``unofficial_api: true``.
+The ``checkin`` sub-command sends exactly one request per day by default. The
+endpoint is *not* an official Loomy public API; it comes from third-party project
+records. Every human-readable output ends with a fixed notice saying so, and
+every ``--json`` payload carries ``unofficial_api: true``.
 
-Session sources (single account only, in priority order):
-    1. ``--session <value>``      one-shot, never written to disk
-    2. ``LOOMY_SESSION``          environment variable, temporary use only
-    3. ``~/.config/loomy-daily-checkin/session.json``  long-term path (0600)
+Session sources, in priority order (single account only):
+    1. ``--session-file <path>``   a file the user keeps themselves
+    2. ``--session-stdin``        read one line from stdin (no echo, no history)
+    3. ``--session <value>``      discouraged: lands in shell history and ``ps``
+    4. ``LOOMY_SESSION``          environment variable, temporary use only
+    5. ``~/.config/loomy-daily-checkin/session.json``  long-term path (0600)
+
+``login`` is the browser-guided helper: it opens the official web login page
+through the host's page-automation runner (ego-browser), the **user** types their
+own phone number and SMS code in that window, and only after the user explicitly
+confirms does the skill read the session from the page's own localStorage. It
+never reads cookies, never touches login form fields, never polls for login
+state, never builds its own login page, and never calls ``checkin``.
+
+``save-session`` is the universal fallback for hosts without page automation:
+it takes a bare session value from a file or stdin and stores it at 0600.
 
 Exit codes:
-    0  checked_in / already_processed_today / dry_run / local report
-    2  session_missing / session_expired / browser_session_not_found
+    0  checked_in / already_processed_today / dry_run / session_saved / local report
+    2  client_login_required / session_expired / session_key_not_found /
+       login_flow_unavailable
     3  network_error
     4  rate_limited / service_rejected / daily_attempt_limit
     5  unknown_result
     6  config_error
 
-Standard library only. No third-party dependencies.
+Standard library only.
 """
 from __future__ import annotations
 
@@ -28,10 +41,11 @@ import datetime as _dt
 import json
 import os
 import platform
-import re
 import shutil
 import ssl
+import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -55,6 +69,15 @@ MAX_DAILY_ATTEMPTS = 3
 SESSION_MIN_LEN = 8
 EXPIRE_HINT_DAYS = 14
 
+# Page-automation runner used by `login`. Overridable only through PATH, not
+# through a shell string.
+BROWSER_RUNNER = "ego-browser"
+BROWSER_SCRIPT = Path(__file__).with_name("browser_login.js")
+BROWSER_SESSION_ID = "loomy-login"
+BROWSER_TIMEOUT_MS = 60000
+BROWSER_PHASE_TIMEOUT = 90.0
+MAX_KEYS_REPORTED = 20
+
 EXIT_OK = 0
 EXIT_LOGIN = 2
 EXIT_NETWORK = 3
@@ -67,11 +90,12 @@ STATUS_EXIT = {
     "already_processed_today": EXIT_OK,
     "dry_run": EXIT_OK,
     "session_saved": EXIT_OK,
-    "session_imported": EXIT_OK,
     "ok": EXIT_OK,
-    "session_missing": EXIT_LOGIN,
+    "client_login_required": EXIT_LOGIN,
+    "session_missing": EXIT_LOGIN,  # accepted alias, same meaning
     "session_expired": EXIT_LOGIN,
-    "browser_session_not_found": EXIT_LOGIN,
+    "session_key_not_found": EXIT_LOGIN,
+    "login_flow_unavailable": EXIT_LOGIN,
     "network_error": EXIT_NETWORK,
     "rate_limited": EXIT_REJECTED,
     "service_rejected": EXIT_REJECTED,
@@ -94,6 +118,12 @@ TAIL_NOTE = (
 )
 
 DISCLAIMER_SHORT = "非官方接口，可能随时失效，不保证积分到账，以官方客户端展示为准。"
+
+CREDENTIAL_WARNINGS = (
+    "1) 这是明文保存的登录态，等同密码：不要放入同步盘/网盘，不要提交到代码仓库。",
+    "2) session 有效期约 %d 天，过期后请重新登录再更新。" % EXPIRE_HINT_DAYS,
+    "3) 若怀疑泄露，请到 %s 重新登录，使旧 session 立即失效。" % WEB_LOGIN_URL,
+)
 
 
 # --------------------------------------------------------------------------
@@ -257,14 +287,76 @@ def _valid_session(value: Any) -> Optional[str]:
     if not isinstance(value, str):
         return None
     candidate = value.strip()
-    return candidate if len(candidate) >= SESSION_MIN_LEN else None
+    if len(candidate) < SESSION_MIN_LEN:
+        return None
+    # A bare session never contains whitespace or newlines.
+    if any(ch.isspace() for ch in candidate):
+        return None
+    return candidate
 
 
-def resolve_session(explicit: Optional[str] = None) -> Tuple[Optional[str], str]:
+def _session_from_blob(raw: str) -> Optional[str]:
+    """Accept either a bare value or a JSON object holding a session field."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    direct = _valid_session(text)
+    if direct:
+        return direct
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return None
+        if isinstance(data, dict):
+            for key in ("session", "token", "access_token", "sessionToken"):
+                candidate = _valid_session(data.get(key))
+                if candidate:
+                    return candidate
+    return None
+
+
+def _read_stdin_line() -> Optional[str]:
+    try:
+        return _valid_session(sys.stdin.readline())
+    except (OSError, ValueError):
+        return None
+
+
+def _from_session_file(path: str) -> Tuple[Optional[str], str]:
+    candidate_path = Path(path).expanduser()
+    if not candidate_path.is_file():
+        return None, "session file not found"
+    _warn_if_loose(candidate_path)
+    try:
+        raw = candidate_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None, "session file unreadable"
+    value = _session_from_blob(raw)
+    if value:
+        return value, "session file"
+    return None, "session file has no usable session value"
+
+
+def resolve_session(
+    explicit: Optional[str] = None,
+    session_file: Optional[str] = None,
+    from_stdin: bool = False,
+) -> Tuple[Optional[str], str]:
     """Resolve one session value and a non-sensitive source label.
 
-    Never logs or returns the token in any output path.
+    Priority matches the documented order. The token is never logged, echoed or
+    written anywhere by this module.
     """
+    if session_file:
+        return _from_session_file(session_file)
+
+    if from_stdin:
+        value = _read_stdin_line()
+        if value:
+            return value, "stdin"
+        return None, "stdin did not provide a usable session value"
+
     if explicit:
         value = _valid_session(explicit)
         if value:
@@ -289,8 +381,8 @@ def save_session(value: Any, label: Optional[str] = None) -> Path:
     """Persist a session for long-term use.
 
     Only these fields are stored: ``session``, optional ``label``, ``saved_at``
-    and ``expire_hint``. No phone number, uid, cookie, SMS code, raw response
-    or full Authorization header is ever written.
+    and ``expire_hint``. No phone number, uid, cookie, SMS code, raw response or
+    full Authorization header is ever written.
     """
     token = _valid_session(value)
     if not token:
@@ -382,114 +474,142 @@ def detect_client() -> Dict[str, Any]:
 
 
 # --------------------------------------------------------------------------
-# Browser session import (opt-in helper, read-only, single origin)
+# Browser-guided login (page automation, opt-in, single origin)
 # --------------------------------------------------------------------------
 
-BROWSER_PROFILES = ("Default", "Profile 1", "Profile 2", "Profile 3")
-ORIGIN_MARKER = b"loomy.xunfei.cn"
-_SESSION_VALUE = re.compile(
-    rb'(?:session|Session|SESSION|token|Token|authToken)'
-    rb'[\x00-\x20:="\x27]{0,10}'
-    rb'([A-Za-z0-9._~+/=\-]{16,512})'
-)
+def browser_runner_available() -> bool:
+    """True only when the host provides the page-automation runner."""
+    return bool(shutil.which(BROWSER_RUNNER)) and BROWSER_SCRIPT.is_file()
 
 
-def _browser_leveldb_dirs() -> List[Tuple[str, str, Path]]:
-    """Return (browser, profile, leveldb dir) for a fixed whitelist.
+def _render_script(phase: str, key: Optional[str] = None,
+                   out_path: Optional[Path] = None,
+                   report_path: Optional[Path] = None,
+                   runtime_id: Optional[str] = None) -> str:
+    """Fill the script template.
 
-    Only known install roots and known profile names are probed. User trees are
-    never recursed, no unknown browser is touched, and nothing outside the
-    ``Local Storage`` of that profile is read.
+    ``ego-browser nodejs`` does not accept a script path: it evaluates ``-e`` or
+    stdin. Piped stdin is evaluated as a classic script (no top-level await), so
+    ``-e`` is used. Everything volatile is embedded as a JSON literal; the
+    session value never appears in the script, so the visible ``-e`` argument
+    carries no credential.
     """
-    home = Path.home()
-    system = platform.system()
-    roots: List[Tuple[str, Path]] = []
-    if system == "Darwin":
-        roots = [
-            ("Chrome", home / "Library" / "Application Support" / "Google" / "Chrome"),
-            ("Edge", home / "Library" / "Application Support" / "Microsoft Edge"),
-            ("Brave", home / "Library" / "Application Support" / "BraveSoftware" / "Brave-Browser"),
-            ("Chromium", home / "Library" / "Application Support" / "Chromium"),
-        ]
-    elif system == "Windows":
-        base = os.environ.get("LOCALAPPDATA")
-        if base:
-            local = Path(base)
-            roots = [
-                ("Chrome", local / "Google" / "Chrome" / "User Data"),
-                ("Edge", local / "Microsoft" / "Edge" / "User Data"),
-                ("Brave", local / "BraveSoftware" / "Brave-Browser" / "User Data"),
-            ]
-    else:
-        roots = [
-            ("Chrome", home / ".config" / "google-chrome"),
-            ("Edge", home / ".config" / "microsoft-edge"),
-            ("Brave", home / ".config" / "BraveSoftware" / "Brave-Browser"),
-            ("Chromium", home / ".config" / "chromium"),
-        ]
-    found: List[Tuple[str, str, Path]] = []
-    for name, root in roots:
-        try:
-            if not root.is_dir():
-                continue
-        except OSError:
-            continue
-        for profile in BROWSER_PROFILES:
-            candidate = root / profile / "Local Storage" / "leveldb"
-            try:
-                if candidate.is_dir():
-                    found.append((name, profile, candidate))
-            except OSError:
-                continue
-    return found
+    template = BROWSER_SCRIPT.read_text(encoding="utf-8")
+    config = {
+        "phase": phase,
+        "url": WEB_LOGIN_URL,
+        "key": key or "",
+        "out": str(out_path or ""),
+        "report": str(report_path or ""),
+        "maxKeys": MAX_KEYS_REPORTED,
+        "sessionId": runtime_id or BROWSER_SESSION_ID,
+    }
+    return template.replace("__CFG__", json.dumps(config, ensure_ascii=False))
 
 
-def _marker_windows(blob: bytes) -> List[bytes]:
-    windows: List[bytes] = []
-    start = 0
-    guard = 0
-    while guard < 64:
-        guard += 1
-        index = blob.find(ORIGIN_MARKER, start)
-        if index < 0:
-            break
-        windows.append(blob[max(0, index - 2048): index + 6048])
-        start = index + len(ORIGIN_MARKER)
-    return windows
+def _run_phase(phase: str, key: Optional[str] = None,
+               runtime_id: Optional[str] = None) -> Dict[str, Any]:
+    """Run one phase of the page script and normalise its JSON report."""
+    runner = shutil.which(BROWSER_RUNNER)
+    if not runner or not BROWSER_SCRIPT.is_file():
+        return {"ok": False, "reason": "runner_missing"}
 
-
-def _scan_leveldb(directory: Path) -> Optional[str]:
-    """Best-effort plain-text scan of a LevelDB directory.
-
-    This is byte-level text reading of ``.log`` / ``.ldb`` files, *not*
-    decryption. Nothing from Keychain / DPAPI / libsecret / ``Cookies`` /
-    ``Login Data`` is touched. If Chrome encrypts the relevant record, nothing
-    is found and the caller falls back to manual instructions.
-    """
+    workdir = Path(tempfile.mkdtemp(prefix="loomy-login-"))
+    out_path = workdir / "session.out"
+    report_path = workdir / "report.json"
     try:
-        entries = sorted(directory.iterdir())
+        completed = subprocess.run(
+            [runner, "nodejs", "--session", runtime_id or BROWSER_SESSION_ID,
+             "--timeout-ms", str(BROWSER_TIMEOUT_MS),
+             "-e", _render_script(phase, key, out_path, report_path, runtime_id)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=BROWSER_PHASE_TIMEOUT,
+            shell=False,
+            check=False,
+        )
+    except (subprocess.SubprocessError, OSError):
+        _cleanup_workdir(workdir)
+        return {"ok": False, "reason": "runner_failed"}
+
+    # ego-browser 的求值上下文在 await 之后会吞掉 stdout 输出，
+    # 所以报告走文件回传，只把文件当唯一事实来源。
+    report: Dict[str, Any] = {}
+    try:
+        parsed = json.loads(report_path.read_text(encoding="utf-8")[:8192])
+        if isinstance(parsed, dict):
+            report = parsed
+    except (OSError, ValueError):
+        report = {}
+
+    token: Optional[str] = None
+    try:
+        if out_path.is_file():
+            if os.name != "nt":
+                try:
+                    os.chmod(str(out_path), 0o600)
+                except OSError:
+                    pass
+            token = _valid_session(out_path.read_text(encoding="utf-8", errors="replace"))
     except OSError:
-        return None
-    for entry in entries:
+        token = None
+    finally:
+        _cleanup_workdir(workdir)
+
+    if token:
+        return {"ok": True, "phase": phase, "session": token}
+
+    keys: List[str] = []
+    raw_keys = report.get("keys")
+    if isinstance(raw_keys, list):
+        keys = [str(item)[:64] for item in raw_keys[:MAX_KEYS_REPORTED]]
+    if not report:
+        # 没拿到可解析的报告说明脚本本身没跑起来（语法/运行时/连接问题）。
+        return {"ok": False, "reason": "runner_failed",
+                "keys": [], "phase": phase, "returncode": completed.returncode}
+    ok = bool(report.get("ok"))
+    return {
+        "ok": ok,
+        "reason": "" if ok else str(report.get("reason") or "key_not_found"),
+        "keys": keys,
+        "phase": phase,
+    }
+
+
+def new_runtime_id() -> str:
+    """A fresh ego-browser session id for one login attempt.
+
+    Reusing one id across attempts is unsafe: a Page closed by the previous
+    attempt keeps its label, and ``task.page(label)`` refuses to recreate it.
+    A fresh id gives a virgin TaskSpace whose ``p1`` always exists.
+    """
+    return "%s-%s" % (BROWSER_SESSION_ID, os.urandom(4).hex())
+
+
+def start_browser_login(runtime_id: Optional[str] = None) -> Dict[str, Any]:
+    """Phase 1: open the official login page and keep the runtime alive."""
+    return _run_phase("open", None, runtime_id)
+
+
+def finish_browser_login(key: Optional[str],
+                         runtime_id: Optional[str] = None) -> Dict[str, Any]:
+    """Phase 2: read the page's own localStorage, then close the runtime."""
+    outcome = _run_phase("read", key, runtime_id)
+    _run_phase("close", None, runtime_id)
+    return outcome
+
+
+def _cleanup_workdir(workdir: Path) -> None:
+    for name in ("session.out", "report.json"):
         try:
-            if not entry.is_file() or entry.suffix not in (".log", ".ldb"):
-                continue
-            if entry.stat().st_size > 64 * 1024 * 1024:
-                continue
-            blob = entry.read_bytes()
+            (workdir / name).unlink()
         except OSError:
-            continue
-        if ORIGIN_MARKER not in blob:
-            continue
-        for window in _marker_windows(blob):
-            match = _SESSION_VALUE.search(window)
-            if not match:
-                continue
-            candidate = _valid_session(match.group(1).decode("ascii", "ignore"))
-            if not candidate or "loomy" in candidate.lower():
-                continue
-            return candidate
-    return None
+            pass
+    try:
+        workdir.rmdir()
+    except OSError:
+        pass
 
 
 # --------------------------------------------------------------------------
@@ -592,7 +712,7 @@ def classify(http_status: int, payload: Dict[str, Any]) -> Dict[str, Any]:
             status="session_expired",
             message=(
                 "服务端拒绝当前登录态，说明 session 已过期或失效。"
-                "本技能不会自动续期、也不会自行获取新 session：请到 %s 重新登录后运行 login 子命令。"
+                "本技能不会自动续期、也不会自行获取新 session：请到 %s 重新登录后更新 session。"
                 "若连续多日都是这个结果，同样是 session 过期，不是网络问题。" % WEB_LOGIN_URL
             ),
         )
@@ -669,6 +789,7 @@ def cmd_status(as_json: bool) -> int:
         "client": client,
         "session_available": bool(token),
         "session_source": source if token else "none",
+        "browser_login_available": browser_runner_available(),
         "disclaimer_ack_version": read_ack().get("disclaimer_version"),
         "disclaimer_version_current": DISCLAIMER_VERSION,
         "checked_in_today_locally": marker.get("date") == today,
@@ -686,6 +807,7 @@ def cmd_status(as_json: bool) -> int:
         "系统：%s" % client["system"],
         "客户端：%s" % ("已发现" if client["detected"] else "未发现"),
         _session_line(bool(token), source),
+        "浏览器引导登录：%s" % ("检测到 ego-browser（可用性以实际 login 结果为准）" if result["browser_login_available"] else "未检测到 ego-browser（请用 save-session）"),
         "今日已成功处理（本地记录）：%s" % ("是" if marker.get("date") == today else "否"),
         "今日网络尝试：%d / %d" % (attempts, MAX_DAILY_ATTEMPTS),
         "网络请求：未发送",
@@ -693,11 +815,11 @@ def cmd_status(as_json: bool) -> int:
     return EXIT_OK
 
 
-def cmd_checkin(as_json: bool, session_arg: Optional[str], force: bool,
-                dry_run: bool, timeout: float) -> int:
+def cmd_checkin(as_json: bool, session_arg: Optional[str], session_file: Optional[str],
+                session_stdin: bool, force: bool, dry_run: bool, timeout: float) -> int:
     ensure_disclaimer(as_json)
     today = _today()
-    token, source = resolve_session(session_arg)
+    token, source = resolve_session(session_arg, session_file, session_stdin)
     marker = read_marker()
     already = marker.get("date") == today
     attempts = read_attempts(today)
@@ -747,20 +869,23 @@ def cmd_checkin(as_json: bool, session_arg: Optional[str], force: bool,
     if not token:
         result = dict(base)
         result.update(
-            status="session_missing",
+            status="client_login_required",
             network_request_sent=False,
             reason=source,
             message=(
                 "未找到可用的登录 session，因此没有发送任何网络请求。"
-                "请先在浏览器打开 %s 登录，然后运行 login 子命令保存 session，"
-                "或临时设置环境变量 LOOMY_SESSION。技能不会向你索要手机号或短信验证码。"
+                "请先在浏览器打开 %s 自行登录，然后运行 login（需要宿主提供页面自动化）"
+                "或 save-session --session-file <你的文件> 保存 session。"
+                "技能不会向你索要手机号或短信验证码，也不会自动串起登录流程。"
                 % WEB_LOGIN_URL
             ),
         )
         _emit(result, as_json, [
             "未找到可用的登录 session，未发送任何网络请求。",
             "原因：%s" % source,
-            "下一步：python3 bin/run.py login --session <你的 session>",
+            "下一步（任选其一）：",
+            "  python3 bin/run.py login            # 需宿主提供页面自动化能力",
+            "  python3 bin/run.py save-session --session-file <你的 session 文件>",
         ])
         return EXIT_LOGIN
 
@@ -820,38 +945,187 @@ def cmd_checkin(as_json: bool, session_arg: Optional[str], force: bool,
     return STATUS_EXIT.get(result["status"], EXIT_UNKNOWN)
 
 
-def cmd_login(as_json: bool, session_arg: Optional[str], label: Optional[str]) -> int:
+def _login_unavailable(as_json: bool, detail: str = "") -> int:
+    runner = shutil.which(BROWSER_RUNNER)
+    message = (
+        "当前宿主没有提供可用的页面自动化能力（%s），无法执行浏览器引导登录。"
+        "这不是配置错误，而是宿主能力差异。请改用：save-session --session-file <你的 session 文件>，"
+        "或按 README 手动复制（F12 → Application → Local Storage → loomy.xunfei.cn）。"
+        % ("找不到 %s" % BROWSER_RUNNER if not runner else "页面脚本未能执行")
+    )
+    if detail:
+        message += "（细节：%s）" % detail
+    result = {
+        "status": "login_flow_unavailable",
+        "browser_runner": BROWSER_RUNNER,
+        "runner_found": bool(runner),
+        "message": message,
+    }
+    _emit(result, as_json, [
+        "当前宿主没有提供可用的页面自动化能力，无法执行浏览器引导登录。",
+        "原因：%s" % ("找不到 %s" % BROWSER_RUNNER if not runner else "页面脚本未能执行（%s）" % detail),
+        "请改用通用路径：",
+        "  python3 bin/run.py save-session --session-file <你的 session 文件>",
+        "  或手动复制：浏览器打开 %s → F12 → Application → Local Storage → 复制 session 值。" % WEB_LOGIN_URL,
+    ])
+    return EXIT_LOGIN
+
+
+def cmd_login(as_json: bool, session_key: Optional[str], confirmed: bool) -> int:
+    """Browser-guided login.
+
+    Two phases against one kept-alive runtime: open the official login page,
+    let the **user** log in themselves, wait for explicit confirmation, then read
+    the page's own localStorage. Never reads cookies, never touches login form
+    fields, never polls login state, and never sends a check-in request.
+    """
     ensure_disclaimer(as_json)
-    token = _valid_session(session_arg)
-    origin = "argument"
-    if not token and not sys.stdin.isatty():
-        try:
-            token = _valid_session(sys.stdin.readline())
-            origin = "stdin"
-        except (OSError, ValueError):
-            token = None
-    if not token:
+    if not browser_runner_available():
+        return _login_unavailable(as_json)
+
+    runtime_id = new_runtime_id()
+    opened = start_browser_login(runtime_id)
+    if not opened.get("ok"):
+        _run_phase("close", None, runtime_id)
+        return _login_unavailable(as_json, str(opened.get("reason") or "unknown"))
+
+    prompt_lines = [
+        "已打开官方网页版登录页：%s" % WEB_LOGIN_URL,
+        "请在浏览器中自行完成手机号与短信验证码登录。技能不会读取、填入或提交任何登录表单字段。",
+        "完成后回到这里按回车继续。",
+    ]
+    if not confirmed:
+        if sys.stdin.isatty():
+            stream = sys.stderr if as_json else sys.stdout
+            for line in prompt_lines:
+                print(line, file=stream)
+            try:
+                sys.stdin.readline()
+            except (OSError, ValueError):
+                pass
+        else:
+            result = {
+                "status": "config_error",
+                "message": (
+                    "登录页已打开，但需要用户显式确认已登录后才读取登录态。当前不是交互终端："
+                    "请在用户明确说已登录后加 --confirm-login-done 重跑，"
+                    "或直接在浏览器里按 README 手动复制。"
+                ),
+            }
+            _emit(result, as_json, [
+                "登录页已打开；读取登录态前需要用户显式确认。",
+                "当前不是交互终端：请在用户明确说已登录后加 --confirm-login-done 重跑。",
+            ])
+            return EXIT_USAGE
+
+    outcome = finish_browser_login(session_key, runtime_id)
+    if not outcome.get("ok"):
+        reason = str(outcome.get("reason") or "key_not_found")
+        if reason in ("runner_missing", "sdk_missing", "runner_failed"):
+            return _login_unavailable(as_json, reason)
+        keys = outcome.get("keys") or []
         result = {
-            "status": "config_error",
+            "status": "session_key_not_found",
+            "session_key_provided": bool(session_key),
+            "key_names": keys,
             "message": (
-                "没有拿到可用的 session。请用 login --session <值> 传入，"
-                "或在 %s 登录后从浏览器开发者工具复制。" % WEB_LOGIN_URL
+                "未能自动定位登录态字段。请看下方 key 名列表，把正确的键名用 "
+                "--session-key 传入重跑；或按 README 手动复制"
+                "（F12 → Application → Local Storage → loomy.xunfei.cn）。"
             ),
         }
         _emit(result, as_json, [
-            "没有拿到可用的 session，未保存任何内容。",
-            "用法：python3 bin/run.py login --session <你的 session>",
+            "未能自动定位登录态字段（只列出 key 名，不读取任何值）。",
+            "key 名列表：%s" % (", ".join(keys) if keys else "（空）"),
+            "确认键名后重跑：python3 bin/run.py login --session-key <键名>",
+            "或手动复制：F12 → Application → Local Storage → loomy.xunfei.cn，"
+            "再用 save-session --session-file 保存。",
         ])
+        return EXIT_LOGIN
+
+    try:
+        path = save_session(outcome["session"], label="login:web")
+    except (OSError, ValueError) as error:
+        _emit(
+            {"status": "config_error",
+             "message": "已读取到登录态，但写入本地文件失败：%s" % type(error).__name__},
+            as_json,
+            ["已读取到登录态，但写入本地文件失败：%s" % type(error).__name__],
+        )
+        return EXIT_USAGE
+
+    result = {
+        "status": "session_saved",
+        "session_path": str(path),
+        "session_origin": "browser-login",
+        "expire_hint_days": EXPIRE_HINT_DAYS,
+        "network_request_sent": False,
+        "message": "已在用户确认登录后从页面 localStorage 读取登录态并保存到本地文件。未发送签到请求。",
+    }
+    _emit(result, as_json, [
+        "已把 session 保存到：%s（文件权限 0600）" % path,
+        CREDENTIAL_WARNINGS[0],
+        CREDENTIAL_WARNINGS[1],
+        CREDENTIAL_WARNINGS[2],
+        "login 只做提取+落盘，不发签到请求。下一步可运行：python3 bin/run.py checkin --dry-run",
+    ])
+    return EXIT_OK
+
+
+def cmd_save_session(as_json: bool, session_arg: Optional[str], session_file: Optional[str],
+                     session_stdin: bool, label: Optional[str]) -> int:
+    """Universal fallback: store a session the user already has, at 0600.
+
+    Reads from ``--session-file``, ``--session-stdin``/stdin, or (discouraged)
+    ``--session``. Never echoes the value.
+    """
+    ensure_disclaimer(as_json)
+    origin = "stdin"
+    token: Optional[str] = None
+    if session_file:
+        token, reason = _from_session_file(session_file)
+        origin = "session file"
+        if not token:
+            _emit(
+                {"status": "config_error", "message": "session 文件不可用：%s" % reason},
+                as_json,
+                ["session 文件不可用：%s" % reason],
+            )
+            return EXIT_USAGE
+    elif session_stdin or not session_arg:
+        token = _read_stdin_line()
+        origin = "stdin"
+    else:
+        token = _valid_session(session_arg)
+        origin = "command line argument"
+
+    if not token:
+        _emit(
+            {
+                "status": "config_error",
+                "message": (
+                    "没有拿到可用的 session。请用 save-session --session-file <文件>，"
+                    "或通过管道从 stdin 传入。"
+                ),
+            },
+            as_json,
+            [
+                "没有拿到可用的 session，未保存任何内容。",
+                "推荐：python3 bin/run.py save-session --session-file <你的 session 文件>",
+                "或：cat <文件> | python3 bin/run.py save-session --session-stdin",
+            ],
+        )
         return EXIT_USAGE
 
     try:
         path = save_session(token, label)
     except (OSError, ValueError) as error:
-        result = {
-            "status": "config_error",
-            "message": "写入本地 session 文件失败：%s" % type(error).__name__,
-        }
-        _emit(result, as_json, ["写入本地 session 文件失败：%s" % type(error).__name__])
+        _emit(
+            {"status": "config_error",
+             "message": "写入本地 session 文件失败：%s" % type(error).__name__},
+            as_json,
+            ["写入本地 session 文件失败：%s" % type(error).__name__],
+        )
         return EXIT_USAGE
 
     result = {
@@ -860,75 +1134,16 @@ def cmd_login(as_json: bool, session_arg: Optional[str], label: Optional[str]) -
         "session_origin": origin,
         "label": label or "",
         "expire_hint_days": EXPIRE_HINT_DAYS,
+        "network_request_sent": False,
         "message": "session 已保存到本地文件。",
     }
     _emit(result, as_json, [
         "已把 session 保存到：%s（文件权限 0600）" % path,
-        "1) 这是明文保存的登录态，等同密码：不要放入同步盘/网盘，不要提交到代码仓库。",
-        "2) session 有效期约 %d 天，过期后请重新登录再运行 login。" % EXPIRE_HINT_DAYS,
-        "3) 若怀疑泄露，请到 %s 重新登录，使旧 session 立即失效。" % WEB_LOGIN_URL,
+        CREDENTIAL_WARNINGS[0],
+        CREDENTIAL_WARNINGS[1],
+        CREDENTIAL_WARNINGS[2],
     ])
     return EXIT_OK
-
-
-def cmd_from_browser(as_json: bool, browser: Optional[str] = None) -> int:
-    ensure_disclaimer(as_json)
-    wanted = (browser or "").strip().lower()
-    candidates = [
-        item for item in _browser_leveldb_dirs()
-        if not wanted or item[0].lower() == wanted
-    ]
-    for name, profile, directory in candidates:
-        token = _scan_leveldb(directory)
-        if not token:
-            continue
-        try:
-            path = save_session(token, label="from-browser:%s/%s" % (name, profile))
-        except (OSError, ValueError) as error:
-            _emit(
-                {"status": "config_error",
-                 "message": "读取到候选 session，但写入本地文件失败：%s" % type(error).__name__},
-                as_json,
-                ["读取到候选 session，但写入本地文件失败：%s" % type(error).__name__],
-            )
-            return EXIT_USAGE
-        result = {
-            "status": "session_imported",
-            "browser": name,
-            "profile": profile,
-            "matched": True,
-            "session_path": str(path),
-            "message": "从浏览器 localStorage 读取到 Loomy 站点的 session 并已保存到本地文件。",
-        }
-        _emit(result, as_json, [
-            "来源浏览器：%s" % name,
-            "profile 目录：%s" % profile,
-            "是否命中：是",
-            "已保存到：%s（文件权限 0600）" % path,
-            "1) 这是明文保存的登录态，等同密码：不要放入同步盘，不要提交仓库。",
-            "2) session 有效期约 %d 天，过期后需重新登录再导入。" % EXPIRE_HINT_DAYS,
-            "3) 若怀疑泄露，请到 %s 重新登录，使旧 session 失效。" % WEB_LOGIN_URL,
-        ])
-        return EXIT_OK
-
-    result = {
-        "status": "browser_session_not_found",
-        "browser": wanted or "auto",
-        "profiles_probed": len(candidates),
-        "matched": False,
-        "message": (
-            "没有在固定位置的浏览器 localStorage 里找到 Loomy 的 session。"
-            "可能原因：未在网页版登录、浏览器把该记录加密、或使用了未列入白名单的浏览器/profile。"
-            "请改用手动方式：浏览器打开 %s 登录后按 F12 复制。" % WEB_LOGIN_URL
-        ),
-    }
-    _emit(result, as_json, [
-        "没有找到可用的浏览器 session。",
-        "已探测的 profile 数量：%d" % len(candidates),
-        "本技能不会读取 Cookies / Login Data / History，也不会解密浏览器数据库。",
-        "手动方式：浏览器打开 %s 登录 → F12 → Application → Local Storage → 找到 Loomy 站点 → 复制 session 值 → 运行 login --session。" % WEB_LOGIN_URL,
-    ])
-    return EXIT_LOGIN
 
 
 def cmd_doctor(as_json: bool) -> int:
@@ -945,6 +1160,7 @@ def cmd_doctor(as_json: bool) -> int:
         "client_detected": client["detected"],
         "session_available": bool(token),
         "session_source": source if token else "none",
+        "browser_login_available": browser_runner_available(),
         "config_dir": str(config_dir()),
         "config_dir_writable": writable_config,
         "state_dir": str(state_dir()),
@@ -958,6 +1174,10 @@ def cmd_doctor(as_json: bool) -> int:
         "平台：%s" % result["platform"],
         "客户端：%s" % ("已发现" if client["detected"] else "未发现"),
         _session_line(bool(token), source),
+        "浏览器引导登录：%s（%s）" % (
+            "检测到 ego-browser" if result["browser_login_available"] else "未检测到 ego-browser",
+            "可用性以实际 login 结果为准；无能力时用 save-session",
+        ),
         "配置目录可写：%s（%s）" % ("是" if writable_config else "否", config_dir()),
         "状态目录可写：%s（%s）" % ("是" if writable_state else "否", state_dir()),
         "依赖：仅标准库",
@@ -993,22 +1213,39 @@ def build_parser() -> argparse.ArgumentParser:
         "command",
         nargs="?",
         default="status",
-        choices=("status", "checkin", "doctor", "login", "from-browser"),
+        choices=("status", "checkin", "doctor", "login", "save-session"),
         help="action to run (default: status)",
     )
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument(
-        "--session", default=None,
-        help="one-shot session value; used for this run only, never written to disk",
+        "--session-file", default=None,
+        help="path to a file you keep yourself that holds the session (recommended)",
     )
     parser.add_argument(
-        "--session-file", default=None,
-        help="deprecated: removed in 2.0, kept only to return a clear error",
+        "--session-stdin", action="store_true",
+        help="read the session from stdin (no echo, keeps it out of shell history)",
+    )
+    parser.add_argument(
+        "--session", default=None,
+        help=(
+            "raw session value (discouraged: it lands in shell history, agent "
+            "command echo and the process list; use --session-file or "
+            "save-session instead, temporary testing only)"
+        ),
+    )
+    parser.add_argument(
+        "--session-key", default=None,
+        help="login: exact localStorage key name to read (see the reported key names)",
+    )
+    parser.add_argument(
+        "--confirm-login-done", action="store_true",
+        help=(
+            "login: assert the user has explicitly confirmed they finished "
+            "logging in; only pass this after the user says so"
+        ),
     )
     parser.add_argument("--label", default=None,
-                        help="optional non-sensitive label stored with login")
-    parser.add_argument("--browser", default=None,
-                        help="from-browser: restrict to one whitelisted browser name")
+                        help="optional non-sensitive label stored with the session")
     parser.add_argument("--force", action="store_true",
                         help="ignore the local same-day marker (manual use only, never in scheduled jobs)")
     parser.add_argument("--dry-run", action="store_true",
@@ -1028,32 +1265,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.session_file:
-        _emit(
-            {
-                "status": "config_error",
-                "message": (
-                    "2.0 已移除 --session-file：session 只从 --session、LOOMY_SESSION "
-                    "或本地 session.json 读取。请改用 login 子命令保存 session。"
-                ),
-            },
-            args.json,
-            [
-                "2.0 已移除 --session-file。",
-                "请改用：python3 bin/run.py login --session <你的 session>",
-                "之后 checkin 会自动读取本地 session.json。",
-            ],
-        )
-        return EXIT_USAGE
-
     if args.command == "status":
         return cmd_status(args.json)
     if args.command == "doctor":
         return cmd_doctor(args.json)
     if args.command == "login":
-        return cmd_login(args.json, args.session, args.label)
-    if args.command == "from-browser":
-        return cmd_from_browser(args.json, args.browser)
+        return cmd_login(args.json, args.session_key, args.confirm_login_done)
+    if args.command == "save-session":
+        return cmd_save_session(args.json, args.session, args.session_file,
+                                args.session_stdin, args.label)
 
     if args.timeout <= 0 or args.timeout > 120:
         _emit(
@@ -1063,7 +1283,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             ["timeout 必须在 0 到 120 秒之间。"],
         )
         return EXIT_USAGE
-    return cmd_checkin(args.json, args.session, args.force, args.dry_run, args.timeout)
+    return cmd_checkin(args.json, args.session, args.session_file,
+                       args.session_stdin, args.force, args.dry_run, args.timeout)
 
 
 if __name__ == "__main__":

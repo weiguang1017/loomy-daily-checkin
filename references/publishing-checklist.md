@@ -28,14 +28,14 @@
 ## 当前使用方式
 
 ```bash
-python3 bin/run.py status                 # 本地状态，不联网
-python3 bin/run.py login --session <值>   # 保存 session（0600）
-python3 bin/run.py checkin --json         # 每日一次请求（默认就发）
-python3 bin/run.py checkin --dry-run      # 预演，不发请求
-python3 bin/run.py from-browser           # 仅用户明确要求时
+python3 bin/run.py status                              # 本地状态，不联网
+python3 bin/run.py login --session-key <键名>           # 浏览器引导登录（需宿主支持页面自动化）
+python3 bin/run.py save-session --session-file <文件>   # 通用路径：保存已有 session
+python3 bin/run.py checkin --json                      # 每日一次请求（默认就发）
+python3 bin/run.py checkin --dry-run                   # 预演，不发请求
 ```
 
-session 来源只有三条：`--session` ＞ `LOOMY_SESSION` 环境变量 ＞ `~/.config/loomy-daily-checkin/session.json`。单账号，无多账号入口。
+session 来源按优先级：`--session-file` ＞ `--session-stdin` ＞ `--session`（不推荐）＞ `LOOMY_SESSION` ＞ `~/.config/loomy-daily-checkin/session.json`。单账号，无多账号入口。
 
 ## 发布前检查清单
 
@@ -60,10 +60,11 @@ session 来源只有三条：`--session` ＞ `LOOMY_SESSION` 环境变量 ＞ `~
 - [x] 固定主机 + 强制 TLS 校验；跨主机重定向拒绝；单次 POST 不重放；响应体上限 64 KB。
 - [x] 本地凭证文件创建即 0600、目录 0700；读时权限变宽自动收紧并告警。
 - [x] 输出不含 session 任何片段（含长度与前 4 位）、cookie、手机号、用户 ID、原始响应。
-- [x] `from-browser` 为独立子命令，只读、单 origin、白名单固定路径、不解密、不写 profile、零片段输出。
+- [x] `login` 为浏览器引导登录：只按已知 key 名取值、只回报 key 名列表、不读 cookie、不碰表单、不轮询、不自建页面、不发签到请求、不被自动调用；无页面自动化时返回 `login_flow_unavailable` 并降级到 `save-session`。
+- [x] `save-session` 为通用路径，从文件 / stdin 读裸 session 并落盘 0600。
+- [x] 退出码契约覆盖 0/2/3/4/5/6，并含 `client_login_required`、`session_expired`、`session_key_not_found`、`login_flow_unavailable`、`daily_attempt_limit`。
 - [x] denylist 覆盖 `Cookies`、`Login Data`、`History`、`Web Data`、`Bookmarks`、Keychain 与 `~/.ssh`。
-- [x] 退出码契约覆盖 0/2/3/4/5/6，并新增 `daily_attempt_limit`、`browser_session_not_found`。
-- [x] 离线测试 82 项全部通过；夹具把请求钉在 `127.0.0.1`，任何非本机主机直接抛错。
+- [x] 离线测试 96 项全部通过；夹具把请求钉在 `127.0.0.1`，任何非本机主机直接抛错，`ego-browser` 由假脚本替代。
 
 ### 上架前仍需人工确认
 
