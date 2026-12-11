@@ -9,6 +9,8 @@
   "description_en": "Cross-client Agent Skill that sends one Loomy daily first-login request per day using a user-supplied session and reports honest states; it can optionally guide the user through the official web login and read the session from that page's own localStorage after the user confirms. The endpoint is an unofficial interface recorded by a third-party project and is not published or confirmed by Loomy, so points are not guaranteed and the official client is authoritative. No cookie access, no login form fields, no SMS codes, no multi-account loops.",
   "license": "MIT",
   "homepage": "https://github.com/weiguang1017/loomy-daily-checkin",
+  "icon": "assets/icon.png",
+  "icon_source": "assets/icon-source-1024.png",
   "keywords": [
     "loomy",
     "daily-checkin",

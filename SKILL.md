@@ -160,6 +160,7 @@ python3 bin/run.py checkin --session-file <文件> [--dry-run]
 | `references/api-contract.md` | 接口事实与运行前置条件 |
 | `references/publishing-checklist.md` | 上架文案与检查清单 |
 | `bin/run.py` | 跨平台启动器，与工作目录无关 |
+| `assets/icon.png` | 512×512 图标，上架头像用（原创几何图形，无品牌标识） |
 | `scripts/browser_login.js` | `login` 使用的页面脚本（只在宿主提供 ego-browser 时执行） |
 
 ## 触发示例

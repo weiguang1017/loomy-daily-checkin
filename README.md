@@ -235,6 +235,9 @@ loomy-daily-checkin/
 ├── references/
 │   ├── api-contract.md
 │   └── publishing-checklist.md
+├── assets/
+│   ├── icon.png                 # 512×512 图标，上架头像用（原创几何图形）
+│   └── icon-source-1024.png     # 同源 1024×1024 母版
 └── tests/
     ├── support.py               # 离线夹具（mock server + 假 ego-browser）
     ├── test_core.py             # 传输/分类/session/本地状态
