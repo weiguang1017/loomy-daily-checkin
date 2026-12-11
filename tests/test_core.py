@@ -99,9 +99,8 @@ class ClassifyTests(unittest.TestCase):
 
     def test_exit_code_map_covers_every_status(self):
         for status in (
-            "checked_in", "already_processed_today", "dry_run", "session_saved",
-            "client_login_required", "session_missing", "session_expired",
-            "session_key_not_found", "login_flow_unavailable", "network_error",
+            "checked_in", "already_processed_today", "dry_run", "ok",
+            "client_login_required", "session_expired", "network_error",
             "rate_limited", "service_rejected", "daily_attempt_limit",
             "unknown_result", "config_error",
         ):
@@ -133,11 +132,12 @@ class SessionTests(support.ServerCase):
         self.assertEqual(token, "argument-session-value")
         self.assertEqual(source, "command line argument")
 
-    def test_local_session_file(self):
-        self.session_file("file-session-value-abc")
+    def test_no_local_session_file_is_ever_read(self):
+        """v3 dropped the fixed-path credential file entirely."""
         token, source = lc.resolve_session()
-        self.assertEqual(token, "file-session-value-abc")
-        self.assertEqual(source, "local session file")
+        self.assertIsNone(token)
+        self.assertEqual(source, "no session provided")
+        self.assertFalse(hasattr(lc, "session_path"))
 
     def test_explicit_session_file_argument(self):
         path = pathlib.Path(self.tmp.name) / "mine.txt"
@@ -157,24 +157,20 @@ class SessionTests(support.ServerCase):
         self.assertIsNone(token)
         self.assertIn("not found", reason)
 
-    def test_missing_session_file(self):
-        token, reason = lc.resolve_session()
-        self.assertIsNone(token)
-        self.assertIn("no local session file", reason)
-
     def test_file_without_session_field(self):
-        self.config_dir.mkdir(parents=True, exist_ok=True)
-        (self.config_dir / "session.json").write_text(json.dumps({"saved_at": "x"}))
-        token, reason = lc.resolve_session()
+        path = pathlib.Path(self.tmp.name) / "bad.json"
+        path.write_text(json.dumps({"saved_at": "x"}), encoding="utf-8")
+        token, reason = lc.resolve_session(session_file=str(path))
         self.assertIsNone(token)
-        self.assertIn("no usable session field", reason)
+        self.assertIn("no usable session value", reason)
 
     def test_loose_permissions_are_tightened(self):
         if os.name == "nt":
             self.skipTest("POSIX mode bits are not meaningful on Windows")
-        path = self.session_file("file-session-value-abc")
+        path = pathlib.Path(self.tmp.name) / "loose.txt"
+        path.write_text("file-session-value-abc\n", encoding="utf-8")
         os.chmod(path, 0o644)
-        lc.resolve_session()
+        lc.resolve_session(session_file=str(path))
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_marker_roundtrip_stores_date_only(self):

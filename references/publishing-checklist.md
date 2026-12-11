@@ -1,4 +1,4 @@
-# 发布与使用说明（v2.0.0）
+# 发布与使用说明（v3.0.0）
 
 ## 候选上架文案
 
@@ -13,7 +13,7 @@
 
 **推荐简介**
 
-> 用你自己提供的 session，每日发送一次 Loomy 首登积分请求，并如实回报状态。所调接口来自第三方项目记录，不是 Loomy 官方公开接口，也未获 Loomy 官方确认；接口可能随时失效，积分是否到账请以官方客户端展示为准。技能不收短信验证码、不在对话里索要凭证、不做多账号批量请求，每日最多尝试 3 次。
+> 用你自己提供的 session，每日发送一次 Loomy 首登积分请求，并如实回报状态。所调接口来自第三方项目记录，不是 Loomy 官方公开接口，也未获 Loomy 官方确认；接口可能随时失效，积分是否到账请以官方客户端展示为准。技能不读取浏览器登录数据、不读 cookie、不启动子进程、不保存任何凭证，只使用你给的那一个值；每日最多尝试 3 次，不做多账号批量请求。
 
 **搜索关键词**：Loomy、Loomy签到、Loomy每日积分、每日签到、积分请求、first-login、登录状态检查、讯飞Loomy。
 
@@ -28,26 +28,24 @@
 ## 当前使用方式
 
 ```bash
-python3 bin/run.py status                              # 本地状态，不联网
-python3 bin/run.py login --session-key <键名>           # 浏览器引导登录（需宿主支持页面自动化）
-python3 bin/run.py save-session --session-file <文件>   # 通用路径：保存已有 session
-python3 bin/run.py checkin --json                      # 每日一次请求（默认就发）
-python3 bin/run.py checkin --dry-run                   # 预演，不发请求
+python3 bin/run.py status                                       # 本地状态，不联网
+python3 bin/run.py checkin --session-file ~/loomy-session.txt    # 每日一次请求
+python3 bin/run.py checkin --session-file ~/loomy-session.txt --dry-run
 ```
 
-session 来源按优先级：`--session-file` ＞ `--session-stdin` ＞ `--session`（不推荐）＞ `LOOMY_SESSION` ＞ `~/.config/loomy-daily-checkin/session.json`。单账号，无多账号入口。
+session 来源按优先级：`--session-file` ＞ `--session-stdin` ＞ `--session`（不推荐）＞ `LOOMY_SESSION`。单账号，无多账号入口，**无固定路径的凭证文件**。
 
 ## 发布前检查清单
 
 ### 结构
 
-- [x] 根目录 `SKILL.md`，frontmatter 含 `name`、`version`(2.0.0)、`display_name`、`display_name_en`、`description`、`description_zh`、`description_en`、`agent_created`、`license`，另有 `allowed-tools` 精确到 5 个子命令。
+- [x] 根目录 `SKILL.md`，frontmatter 含 `name`、`version`(3.0.0)、`display_name`、`display_name_en`、`description`、`description_zh`、`description_en`、`agent_created`、`license`，另有 `allowed-tools` 精确到 3 个子命令。
 - [x] 统一入口 `bin/run.py`，与工作目录无关，同时支持 CLI 与 `import`。
 - [x] 跨客户端适配文件齐备：`SKILL.md`、`AGENTS.md`、`manifest.json`、`.claude/settings.json`。
 - [x] `requirements.txt` 明确零第三方运行时依赖。
 - [x] `README.md` 含首次配置、日常使用、定时示例、参数表、退出码表、凭证安全、定时约束、兼容性、测试、范围外、目录结构。
 - [x] `LICENSE`（MIT）与 `CHANGELOG.md` 齐备。
-- [x] `.gitignore` 排除 `__pycache__/`、本地 session / ack / 计数 / 成功标记等运行产物。
+- [x] `.gitignore` 排除 `__pycache__/` 与本地运行产物。
 
 ### 功能与合规
 
@@ -55,16 +53,22 @@ session 来源按优先级：`--session-file` ＞ `--session-stdin` ＞ `--sessi
 - [x] 三个 description 与 README 均明示：非官方接口、可能失效、不保证积分到账、以官方客户端为准。
 - [x] 人类可读输出末行固定携带提示句；`--json` 每次输出必含 `unofficial_api: true` 与 `disclaimer`。
 - [x] 首次运行展示 4 行完整免责声明，并写 `ack.json`（0600，仅 `disclaimer_version` 与 `acknowledged_at`）。
-- [x] 不收集手机号、短信验证码；不在对话索要凭证；不实现短信自动登录。
+- [x] 不收集手机号、短信验证码；不在对话索要凭证；不实现登录自动化。
 - [x] 单账号；无多账号循环入口；每日成功请求 ≤ 1 次、网络尝试 ≤ 3 次。
-- [x] 固定主机 + 强制 TLS 校验；跨主机重定向拒绝；单次 POST 不重放；响应体上限 64 KB。
-- [x] 本地凭证文件创建即 0600、目录 0700；读时权限变宽自动收紧并告警。
+- [x] 固定主机 + 强制 TLS 校验 + 请求前主机白名单；跨主机重定向拒绝；单次 POST 不重放；响应体上限 64 KB。
 - [x] 输出不含 session 任何片段（含长度与前 4 位）、cookie、手机号、用户 ID、原始响应。
-- [x] `login` 为浏览器引导登录：只按已知 key 名取值、只回报 key 名列表、不读 cookie、不碰表单、不轮询、不自建页面、不发签到请求、不被自动调用；无页面自动化时返回 `login_flow_unavailable` 并降级到 `save-session`。
-- [x] `save-session` 为通用路径，从文件 / stdin 读裸 session 并落盘 0600。
-- [x] 退出码契约覆盖 0/2/3/4/5/6，并含 `client_login_required`、`session_expired`、`session_key_not_found`、`login_flow_unavailable`、`login_confirmation_required`、`daily_attempt_limit`。
-- [x] denylist 覆盖 `Cookies`、`Login Data`、`History`、`Web Data`、`Bookmarks`、Keychain 与 `~/.ssh`。
-- [x] 离线测试 120 项全部通过；夹具把请求钉在 `127.0.0.1`，任何非本机主机直接抛错，`ego-browser` 由假脚本替代。
+- [x] 退出码契约覆盖 0/2/3/4/5/6，并含 `client_login_required`、`session_expired`、`daily_attempt_limit`。
+- [x] denylist 覆盖 `*session*.txt`、`*session*.json`、`Cookies`、`Login Data`、`History`、`Web Data`、`Bookmarks`、Keychain 与 `~/.ssh`。
+
+### 安全检测相关（针对上次驳回）
+
+- [x] **无子进程**：`scripts/` 内无 `subprocess` / `os.system` / `shell=True` / `popen`，不调用任何外部程序。
+- [x] **不获取凭证**：无 `localStorage` / `IndexedDB` / `Cookies` / `Login Data` / `Keychain` 读写；无浏览器 profile 扫描；无 `nodeIntegration`、CDP 或任何页面自动化调用。
+- [x] **不落盘凭证**：无 `session.json` 之类凭证文件；技能只写 `ack.json`（免责声明版本）、`last-success.json`（日期）、`daily-attempts.json`（日期 + 次数），均不含凭证。
+- [x] **无编码/混淆**：无 `base64` / `eval` / `exec` / 动态导入；源码为纯明文 Python，可逐行审阅。
+- [x] **无远程代码下载执行**：只发出一个固定的 HTTPS POST，不下载、不执行任何远程内容。
+- [x] **单一固定外联目标**：`loomyad.xunfei.cn`（用户自己登录的那个服务），无其他域名、无 IP、无动态 host 拼接。
+- [x] 离线测试 90 项全部通过；夹具把请求钉在 `127.0.0.1`，生产代码另有主机白名单（非白名单主机在建立 socket 之前抛错），测试不可能触达真实接口。
 
 ### 上架前仍需人工确认
 

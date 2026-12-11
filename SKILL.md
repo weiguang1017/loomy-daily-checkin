@@ -1,14 +1,14 @@
 ---
 name: loomy-daily-checkin
-version: 2.0.0
+version: 3.0.0
 display_name: Loomy 每日积分签到助手
 display_name_en: Loomy Daily Points Check-in
-description: Sends exactly one Loomy daily first-login request per day by default, using a session the user supplies, and reports checked-in, already-processed, login-required, rejected or network-error states. The endpoint is an unofficial interface recorded by a third-party project, not published or confirmed by Loomy; points are not guaranteed and the official client is authoritative. Can optionally guide the user through the official web login in a browser and read the session from that page's own localStorage after the user confirms, but never reads cookies, never touches login form fields, never collects SMS codes and never loops over multiple accounts.
-description_zh: 默认发送一次 Loomy 每日首登请求（每日仅一次），使用用户自己提供的 session，并如实报告成功、当日已处理、需要登录、服务端拒绝或网络异常等状态。所调接口来自第三方项目记录，不是 Loomy 官方公开接口，也未获 Loomy 官方确认；不保证积分到账，请以官方客户端展示为准。可选地在浏览器中引导用户自行完成官方网页版登录，用户确认后再读取该页面自身 localStorage 的登录态；不读 cookie、不碰登录表单、不收短信验证码、不做多账号批量请求。
-description_en: Sends one Loomy daily first-login request per day by default using a user-supplied session, and reports checked-in, already-processed, login-required, rejected or network-error states. The endpoint is an unofficial interface recorded by a third-party project and is not published or confirmed by Loomy, so points are not guaranteed and the official client is authoritative. It can optionally guide the user through the official web login in a browser and read the session from that page's own localStorage after the user confirms, without reading cookies, touching login form fields, collecting SMS codes or looping over multiple accounts.
+description: Sends exactly one Loomy daily first-login request per day, using a session the user already provides through a file, stdin or an environment variable, and reports checked-in, already-processed, login-required, rejected or network-error states. The endpoint is an unofficial interface recorded by a third-party project, not published or confirmed by Loomy; points are not guaranteed and the official client is authoritative. The skill never obtains or stores credentials itself - it does not read browser storage or cookies, does not spawn any process, does not decrypt any system keychain, and writes no credential file.
+description_zh: 默认发送一次 Loomy 每日首登请求（每日仅一次），使用用户自己提供的 session（通过文件、stdin 或环境变量传入），并如实报告成功、当日已处理、未提供登录态、服务端拒绝或网络异常等状态。所调接口来自第三方项目记录，不是 Loomy 官方公开接口，也未获 Loomy 官方确认；不保证积分到账，请以官方客户端展示为准。技能自身不获取、不保存任何凭证：不读浏览器存储与 cookie、不启动任何子进程、不解密系统密钥库、不写凭证文件。
+description_en: Sends one Loomy daily first-login request per day using a session the user already provides through a file, stdin or an environment variable, and reports checked-in, already-processed, login-required, rejected or network-error states. The endpoint is an unofficial interface recorded by a third-party project and is not published or confirmed by Loomy, so points are not guaranteed and the official client is authoritative. The skill obtains and stores no credentials itself: no browser storage or cookie access, no process spawning, no keychain decryption, no credential file.
 agent_created: true
 license: MIT
-allowed-tools: Bash(python3 bin/run.py status:*), Bash(python3 bin/run.py checkin:*), Bash(python3 bin/run.py doctor:*), Bash(python3 bin/run.py login:*), Bash(python3 bin/run.py save-session:*)
+allowed-tools: Bash(python3 bin/run.py status:*), Bash(python3 bin/run.py checkin:*), Bash(python3 bin/run.py doctor:*)
 ---
 
 # Loomy 每日积分签到助手
@@ -19,68 +19,50 @@ allowed-tools: Bash(python3 bin/run.py status:*), Bash(python3 bin/run.py checki
 
 - 调用的是**非官方接口**（来自第三方开源项目的记录），不是 Loomy 官方公开 API，也未获 Loomy 官方确认。
 - 接口按自然日处理，重复调用不会重复发放；**不保证积分到账**，一切以 Loomy 官方客户端展示为准。
-- 本技能不自动登录、不续期 session、不自动获取新 session。session 由用户自己准备。
+- **本技能不获取凭证。** 不自动登录、不读浏览器登录数据、不读 cookie、不碰系统密钥库、不启动子进程、不保存凭证文件。session 由用户自己准备并传入，技能只读一次、用完即弃。
 
 ## 统一调用入口
 
 所有客户端用同一个入口，与工作目录无关：
 
 ```bash
-python3 bin/run.py doctor                        # 环境自检（不联网）
-python3 bin/run.py status --json                 # 本地状态（不联网，默认动作）
-python3 bin/run.py login                         # 浏览器引导登录（需宿主支持页面自动化）
-python3 bin/run.py save-session --session-file <文件>   # 通用路径：保存用户已有的 session
-python3 bin/run.py checkin --json                # 每日一次请求（默认就发）
-python3 bin/run.py checkin --dry-run --json      # 预演，不发请求
+python3 bin/run.py doctor                                    # 环境自检（不联网）
+python3 bin/run.py status --json                             # 本地状态（不联网，默认动作）
+python3 bin/run.py checkin --session-file <文件> --json       # 每日一次请求
+python3 bin/run.py checkin --session-file <文件> --dry-run    # 预演，不发请求
 ```
 
 `scripts/loomy_checkin.py` 可直接执行，参数相同。仅依赖 Python ≥ 3.9 标准库。
 
 ## session 从哪来（单账号，按优先级）
 
-1. `--session-file <path>`：指向用户自己保存的文件（**推荐**，裸值或含 `session` 字段的 JSON 均可）
+1. `--session-file <path>`：指向**用户自己**保存的文件（**推荐**；纯文本一行，或含 `session` 字段的 JSON 均可）
 2. `--session-stdin`：从标准输入读一行（管道传入不进 shell 历史；在终端里手打仍会被终端回显）
 3. `--session <value>`：**不推荐**，明文会进入 shell 历史、agent 命令回显、进程列表与调度器日志；仅临时测试用
 4. `LOOMY_SESSION` 环境变量：仅临时使用，会进进程环境，可能被同用户进程、`ps e` 或调度器日志捕获
-5. `~/.config/loomy-daily-checkin/session.json`（0600）：长期路径，由 `login` 或 `save-session` 写入
 
-技能不提供任何多账号入口。
+技能不提供多账号入口，也**不读取任何固定路径的凭证文件**（没有 `session.json` 这类落盘位置）。
 
-## 首次配置
-
-三条路径按**可靠性**排序，不按省事程度。路径一是唯一被全程实测跑通的；路径二更省事，但依赖一个无法事先确认的前提。
-
-### 路径一（已实测跑通，推荐）：用户手动复制 + `save-session`
+## 首次配置（唯一一条路，全程实测跑通）
 
 1. 用户在浏览器打开 <https://loomy.xunfei.cn/web/login>，**自己**完成手机号 + 短信验证码登录。
 2. 用户按 F12 → Application（Chrome/Edge）或 Storage（Firefox）→ Local Storage → `loomy.xunfei.cn`，复制登录态的值。
-3. 由用户自己保存，按安全性从高到低：
+3. 用户把它存进**自己建的文件**：
 
 ```bash
-python3 bin/run.py save-session                      # getpass 交互，输入不回显（最佳）
-python3 bin/run.py save-session --session-file <文件> # 已是文件时最省事
-cat <文件> | python3 bin/run.py save-session --session-stdin   # 不进 shell 历史
+umask 077 && printf '%s\n' '<粘贴的值>' > ~/loomy-session.txt   # 用户本人操作
+chmod 600 ~/loomy-session.txt
 ```
 
-**不得由 agent 代读、代转述或代输入该值**；也不得把值写进 argv、对话或日志。
-
-### 路径二（有页面自动化能力时）：`login` 浏览器引导
-
-1. 运行 `python3 bin/run.py login`。技能用宿主的页面自动化能力（ego-browser）打开**官方**网页版登录页。
-2. 打印「请在浏览器中自行完成手机号与短信验证码登录，完成后回到这里按回车」。
-3. 用户**自己在浏览器里**输入手机号与验证码，并在终端按回车（或在用户明确说已登录后由 agent 加 `--confirm-login-done`）。
-4. 技能读取**该页面自身** localStorage 中指定键的值并落盘 0600。
-5. 若键名未知，只输出 localStorage 的 **key 名列表**（不含任何值），返回 `session_key_not_found`；用户确认键名后加 `--session-key <键名>` 重跑。
-
-**前提限制（必须如实告知用户）**：本路径假定登录态写在 **localStorage**。若实际写在 cookie 或 IndexedDB，则永久取不到，会持续返回 `session_key_not_found`。**多次 `session_key_not_found` 后应引导用户改走路径一，不要反复猜键名。** 未登录时键名列表通常只有 `loomy.device.fingerprint`（设备指纹，不是登录态）。
-
-### 路径三：`--session-file` 长期使用（不落盘到配置目录）
+4. 之后每次签到：
 
 ```bash
-python3 bin/run.py checkin --session-file <文件> [--dry-run]
+python3 bin/run.py checkin --session-file ~/loomy-session.txt
 ```
 
-文件权限由用户自行保证；技能读取时校验属主，权限过宽会告警并收紧。
+**本技能不代读、不代转述、不代输入这个值**，也不把它写进任何位置的副本。文件属于用户，权限由用户保证；技能读取时会校验属主，权限过宽会告警并收紧。
+
+session 有效期约 14 天，过期后 `checkin` 返回 `session_expired`，用户重新走上面第 2–3 步更新文件即可。
 
 ## 执行流程
 
@@ -94,12 +76,10 @@ python3 bin/run.py checkin --session-file <文件> [--dry-run]
 
 | 码 | 状态 | 含义 / 调用方应如何反应 |
 |---|---|---|
-| 0 | `checked_in` / `already_processed_today` / `dry_run` / `session_saved` | 成功、无需动作或已保存凭证，展示结果 |
-| 2 | `client_login_required` | 没有可用 session；引导用户登录后运行 `login` 或 `save-session` |
-| 2 | `session_expired` | 服务端拒绝登录态；引导重新登录，技能不自动续期 |
-| 2 | `session_key_not_found` | 浏览器里找不到登录态字段；展示 key 名列表并引导手动复制 |
-| 2 | `login_flow_unavailable` | 宿主无页面自动化能力；引导用 `save-session` / `--session-file` |
-| 2 | `login_confirmation_required` | **等用户动作，不是参数错误**：登录页已打开，用户明确确认已登录后才加 `--confirm-login-done` 重跑，或改走路径一；不要改其他参数反复重试 |
+| 0 | `checked_in` / `already_processed_today` / `dry_run` | 成功、无需动作；展示结果 |
+| 0 | `ok` | `status` / `doctor` 的本地报告，未联网 |
+| 2 | `client_login_required` | 没拿到 session（未传或来源为空）；提示用户准备 session 文件后重跑，不要反复重试同一调用 |
+| 2 | `session_expired` | 服务端拒绝登录态；提示用户重新登录并更新 session 文件，技能不自动续期 |
 | 3 | `network_error` | 网络 / TLS / 超时，未确认结果；不要自动重放 |
 | 4 | `rate_limited` / `service_rejected` / `daily_attempt_limit` | 服务端拒绝或触达当日尝试上限；停止并报告 |
 | 5 | `unknown_result` | 无法解析响应；建议到官方客户端核实 |
@@ -112,41 +92,24 @@ python3 bin/run.py checkin --session-file <文件> [--dry-run]
 3. `429` / `5xx` / 超时 → 当日终止，技能内不重试，用退出码让调度器决定。
 4. `--force` 仅供人工使用；**定时任务禁止带 `--force`**。
 5. 技能本身不安装常驻进程、不写 cron/launchd/systemd、不设置开机自启。定时由用户自己在调度器里配置。
-6. 定时运行时无交互、不假设 TTY；日志沿用字段白名单，输出不含凭证。
+6. 定时运行时无交互、不假设 TTY；输出沿用字段白名单，不含凭证。
 7. 频率策略只有一条：**每日一次、固定低频**。
-8. 连续多日返回 `020002` / `100002` 说明 session 已过期：需要用户重新登录并更新 session。技能不会自动续期，也不会自行获取新 session。
+8. 连续多日返回 `020002` / `100002` 说明 session 已过期：需要用户重新登录并更新 session 文件。技能不会自动续期，也不会自行获取新 session。
 
-## `login` 的 9 条硬边界（缺一条即违规）
+## 安全边界（逐条对应实现）
 
-1. 只按**已知 key 名**精确读取该 origin 下的 session 值；禁止遍历 localStorage 输出全部内容；诊断时最多输出 key **名**列表，永不输出任何 value（含长度、前 4 位、hash）。
-2. 只读取本次自己打开的页面；不读用户已有的其他标签页 / 其他 profile / 其他浏览器实例；不跨 origin。
-3. 只在**用户确认登录成功后**读：打开登录页 → 提示用户自行登录 → 用户显式确认后才取值。**不轮询猜登录状态、不检测输入框内容。**
-4. 不读取登录表单任何字段：手机号框、验证码框、提交按钮的值一律不读、不填、不提交、不缓存。
-5. 不得自建登录页面或代理页面：禁止起本地 HTTP 服务、弹自绘表单、套壳页收集凭证。
-6. session 不得进入 stdout / stderr / `--json` / 日志 / CHANGELOG / 测试快照；落盘即 0600；首次落盘打印 3 行明文凭证警告。
-7. key 名未知或取不到 → `session_key_not_found`（exit 2），文案：「未能自动定位登录态字段，请按 README 手动复制（F12 → Application → Local Storage → loomy.xunfei.cn）。」
-8. **`login` 不发签到请求**：只提取 + 落盘 + 提示下一步。
-9. `login` 不得被自动调用；`checkin` 无 session 时不得自动串 `login`，只返回 `client_login_required`。
-
-## 安全边界
-
-- 固定主机 `loomyad.xunfei.cn` + 强制 HTTPS（`ssl.create_default_context()`，不提供关闭开关）；跨主机重定向直接拒绝；15 秒超时；响应体上限 64 KB。
-- **遵守宿主安全策略，不获取 cookie。** 宿主对通过 CDP 读取 cookie 的调用设有安全闸门（会直接报 `Reading cookies is not allowed`）；本技能不以任何方式绕过：不换 CDP 域、不 hook 页面 fetch/XHR/WebSocket 截头、不读磁盘 cookie 库。
-- 本地凭证文件创建即 0600（`os.open` 打开时指定模式，不是写完再 chmod）；目录 0700；读时若权限变宽会自动收紧并告警。
-- Windows 上 `os.chmod` 只切换只读位，不改变 ACL：该文件仅受用户目录继承 ACL 保护，**不等同于 0600**。
-- `session.json` 只存 `session`、可选 `label`、`saved_at`、可选 `expire_hint`。不存手机号、uid、cookie、验证码、原始响应或完整 Authorization 头。
-- 不自行实现加密，不向用户索要解密密码；如需磁盘加密请依赖 FileVault / BitLocker / LUKS。
-- 输出不含 session 的任何片段（**包括长度与前 4 位**）、cookie、手机号、用户 ID、原始响应。
-- 不解密任何系统密钥库（Keychain / DPAPI / libsecret），不读 `Cookies` / `Login Data` / `History` / `Web Data` / `Bookmarks`。
+- **不启动任何子进程**：代码中无 `subprocess` / `os.system` / `shell=True`，不调用外部程序。
+- **不读浏览器数据**：不读 `localStorage`、`IndexedDB`、`Cookies`、`Login Data`、`History`、`Web Data`、`Bookmarks`，不做浏览器 profile 扫描。
+- **不解密系统密钥库**：不调 Keychain / DPAPI / libsecret。
+- **不保存凭证**：技能不创建、不写入任何凭证文件；`/config` 目录下只会出现 `ack.json`（免责声明版本），`/cache` 目录下只有日期与尝试次数。
+- **不收集个人信息**：不向用户索要手机号、短信验证码、cookie 或 session，不在对话中转述任何凭据值。
+- 固定主机 `loomyad.xunfei.cn` + 强制 HTTPS（`ssl.create_default_context()`，不提供关闭开关）；请求前校验白名单，非白名单主机直接抛错；跨主机重定向拒绝；15 秒超时；响应体上限 64 KB。
+- 输出不含 session 任何片段（**包括长度与前 4 位**）、cookie、手机号、用户 ID、原始响应。
 - 不读取新手任务、余额、邀请奖励；不修改账户资料。
-
-## 宿主能力差异（如实声明）
-
-`login` 依赖宿主提供页面自动化能力（ego-browser）。**Codex CLI / Cursor / Gemini CLI 这类无浏览器能力的宿主必须降级到 `--session-file` / `save-session`**，此时 `login` 会返回 `login_flow_unavailable`（exit 2）并给出降级指引。不得假装跨宿主都支持 `login`。
 
 ## 范围外能力
 
-余额查询、8 项新手任务领取、邀请码兑换、多账号管理、短信验证码自动登录、session 自动续期、推送通知、常驻定时守护均**不实现**。
+登录流程自动化、浏览器凭证提取、session 自动续期、多账号管理、短信验证码登录、余额查询、新手任务领取、邀请码兑换、推送通知、常驻定时守护均**不实现**。
 
 ## 适配文件
 
@@ -155,29 +118,26 @@ python3 bin/run.py checkin --session-file <文件> [--dry-run]
 | `SKILL.md` | Skill 协议客户端（WorkBuddy 等） |
 | `AGENTS.md` | 通用 Agent（Codex CLI、Cursor、Gemini CLI 等） |
 | `manifest.json` | 机器可读元数据、入口与兼容性声明 |
-| `.claude/settings.json` | Claude Code 权限白名单与凭证/浏览器数据库拒绝规则 |
+| `.claude/settings.json` | Claude Code 权限白名单与敏感路径拒绝规则 |
 | `README.md` | 人类阅读的安装、配置、定时与排错说明 |
 | `references/api-contract.md` | 接口事实与运行前置条件 |
 | `references/publishing-checklist.md` | 上架文案与检查清单 |
 | `bin/run.py` | 跨平台启动器，与工作目录无关 |
 | `assets/icon.png` | 512×512 图标，上架头像用（原创几何图形，无品牌标识） |
-| `scripts/browser_login.js` | `login` 使用的页面脚本（只在宿主提供 ego-browser 时执行） |
 
 ## 触发示例
 
 - "帮我签到 Loomy 今天的积分。"
 - "我今天 Loomy 签到了吗？"
-- "Loomy 签到提示登录失效怎么办？"（→ 引导重新登录并更新 session）
-- "帮我打开 Loomy 网页版登录，登录好后把 session 存下来。"（→ 才允许 `login`）
+- "Loomy 签到提示登录失效怎么办？"（→ 引导用户重新登录、更新 session 文件）
 
 ## 禁止事项
 
-- **agent 不得在用户未要求时调用 `login`**；不得把 `login` 接成 `checkin` 的自动回退。
-- **不得在用户未明确表示已完成登录时加 `--confirm-login-done`。**
-- **禁止自建登录页 / 代理页 / 表单收集凭证**：不得起本地 HTTP 服务冒充登录页、不得弹自绘表单、不得做套壳页或中间人页面。
-- 不得绕过验证码、风控或访问控制；不得自动化注册或代收短信；不得实现多账号批量请求。
 - 不得向用户索要手机号、短信验证码、cookie 或 session，也不得在对话里转述任何凭据值。
-- 不得读取或绕过 cookie（含不绕过宿主的安全闸门）；不得读浏览器 `Cookies` / `Login Data` / `History` / `Web Data` / `Bookmarks`；不得解 Keychain / DPAPI / libsecret。
+- 不得代替用户登录任何网站，不得自动化输入表单、验证码或点击登录按钮。
+- 不得读取浏览器存储、cookie 或系统密钥库；不得通过任何工具绕过宿主的安全限制去获取凭证。
+- 不得把 session 值写进对话、日志、`--json` 输出、测试快照或代码仓库。
+- 不得用 `--session <值>` 作为常规用法；常规只用 `--session-file`。
 - 不得把 `network_error`、`unknown_result`、`client_login_required` 描述成成功；不得虚报积分到账。
 - 不得声称与 Loomy、讯飞或任何第三方项目存在官方关联或背书。
 - 不安装常驻进程、不写系统定时任务、不在定时任务里使用 `--force`。

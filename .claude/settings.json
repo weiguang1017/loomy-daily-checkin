@@ -11,11 +11,10 @@
     "allow": [
       "Bash(python3 bin/run.py status:*)",
       "Bash(python3 bin/run.py checkin:*)",
-      "Bash(python3 bin/run.py doctor:*)",
-      "Bash(python3 bin/run.py login:*)",
-      "Bash(python3 bin/run.py save-session:*)"
+      "Bash(python3 bin/run.py doctor:*)"
     ],
     "deny": [
+      "Read(**/*session*.txt)",
       "Read(**/*session*.json)",
       "Read(**/.loomy/**)",
       "Read(**/Cookies)",

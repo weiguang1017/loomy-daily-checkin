@@ -1,5 +1,42 @@
 # Changelog
 
+## 3.0.0 — 2026-12-11
+
+**BREAKING：移除全部"获取凭证"能力。** 技能不再读取浏览器登录数据、不启动子进程、不保存凭证文件；session 只从用户自己给的文件 / stdin / 环境变量读一次。
+
+起因：v2.0.0 提审被平台以「文件安全等级较低，未通过基础安全检测」驳回。根因是浏览器引导登录链路的代码形态——读取浏览器存储 → 取值 → 写盘 → 作为 Bearer 令牌发往远程主机——与凭证窃取工具的行为链同形，静态与语义引擎都会判为高风险。该能力整体移除，不再以任何形式存在。
+
+### 移除
+
+- `login` 子命令（浏览器引导登录）与 `scripts/browser_login.js` 全部删除。
+- `save-session` 子命令删除：技能不再创建任何凭证文件。
+- `session.json` 固定路径来源删除；技能不再读写 `~/.config/loomy-daily-checkin/session.json`。
+- `subprocess` / `tempfile` / `getpass` 依赖移除，代码中不再有任何子进程调用。
+- 相关状态码移除：`session_saved`、`session_key_not_found`、`login_flow_unavailable`、`login_confirmation_required`、`session_missing`（别名）。
+- `--session-key` / `--confirm-login-done` / `--label` 参数移除。
+
+### 变更
+
+- session 来源收敛为四条：`--session-file` → `--session-stdin` → `--session` → `LOOMY_SESSION`；没有第五个固定路径。
+- `status` 措辞由「已保存」改为「已提供」，不再暗示技能拥有凭证。
+- 免责声明版本升至 2（第 3 条改为陈述"不读取浏览器登录数据、不保存任何凭证，仅发送给单一主机"）。
+- `manifest.json` safety 段改为如实陈述：`obtains_credentials` / `stores_credentials_locally` / `writes_credential_files` / `reads_browser_storage` / `spawns_processes` / `executes_shell_commands` / `downloads_remote_code` / `obfuscates_code` 全部为 `false`，并新增 `writes_only` 白名单。
+- `.claude/settings.json` 的 allow 收敛为 3 个子命令；deny 增加 `*session*.txt`。
+
+### 保留（v2 已验证的部分不变）
+
+- 默认发送每日一次请求；`--consent-unofficial-api` 仍为 accepted-no-op。
+- 固定主机 + 强制 TLS + 请求前主机白名单（非白名单主机在建立 socket 之前抛错）+ 跨主机重定向拒绝 + 15 秒超时 + 64 KB 响应上限。
+- 每日成功 ≤ 1 次、网络尝试 ≤ 3 次；429/5xx/超时当日终止不重试。
+- 输出零凭证（含长度与前 4 位）；`--json` 恒含 `unofficial_api: true` 与 `disclaimer`。
+
+### 测试
+
+- 120 项 → **90 项**：删除 login / save-session 相关 30 项，新增"技能不写任何凭证文件"断言。
+- 测试夹具新增硬护栏，确保测试套件任何时候都不会访问真实接口。
+
+---
+
 ## 2.0.0 — 2026-12-11
 
 **BREAKING：默认发送网络请求。** `checkin` 不再需要任何同意开关，直接发送每日一次请求。
