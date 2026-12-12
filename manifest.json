@@ -1,32 +1,31 @@
 {
-  "name": "loomy-daily-checkin",
-  "version": "3.0.0",
-  "display_name": "Loomy 每日积分签到助手",
-  "display_name_zh": "Loomy 每日积分签到助手",
-  "display_name_en": "Loomy Daily Points Check-in",
-  "description": "Cross-client Agent Skill that sends exactly one Loomy daily first-login request per day using a session the user already provides through a file, stdin or an environment variable. The endpoint is an unofficial interface recorded by a third-party project, not published or confirmed by Loomy; results are not guaranteed. The skill obtains and stores no credentials itself: it does not read browser storage or cookies, does not spawn processes, does not decrypt system keychains and writes no credential file. Standard library only.",
-  "description_zh": "跨客户端 Agent 技能：每日用用户自己提供的 session（文件 / stdin / 环境变量）发送一次 Loomy 首登积分请求，并如实回报状态。所调接口来自第三方项目记录，不是 Loomy 官方公开接口，也未获 Loomy 官方确认；不保证积分到账，请以官方客户端展示为准。技能自身不获取、不保存任何凭证：不读浏览器存储与 cookie、不启动子进程、不解密系统密钥库、不写凭证文件。仅依赖 Python 标准库。",
-  "description_en": "Cross-client Agent Skill that sends exactly one Loomy daily first-login request per day using a session the user already provides through a file, stdin or an environment variable. The endpoint is an unofficial interface recorded by a third-party project and is not published or confirmed by Loomy, so points are not guaranteed and the official client is authoritative. The skill obtains and stores no credentials itself: no browser storage or cookie access, no process spawning, no keychain decryption, no credential file. Standard library only.",
+  "name": "loomy-checkin-log",
+  "version": "1.0.0",
+  "display_name": "Loomy 打卡记录本",
+  "display_name_zh": "Loomy 打卡记录本",
+  "display_name_en": "Loomy Check-in Log",
+  "description": "A small offline local ledger for recording daily Loomy check-ins after the user has completed them in the official client. It records a date, reports whether today is marked, and counts consecutive days. No network access.",
+  "description_zh": "纯离线的本地打卡台账：用户在官方客户端自行完成当天打卡后记一笔日期，查询今天是否已记录与连续天数。不联网。",
+  "description_en": "An offline local ledger for daily check-ins: the user records the date after completing the check-in in the official client, then queries the status for today and the consecutive-day count. No network access.",
   "license": "MIT",
-  "homepage": "https://github.com/weiguang1017/loomy-daily-checkin",
   "icon": "assets/icon.png",
   "icon_source": "assets/icon-source-1024.png",
   "keywords": [
     "loomy",
-    "daily-checkin",
+    "local-ledger",
+    "offline",
     "agent-skill",
-    "points",
-    "first-login"
+    "checkin-log"
   ],
   "entrypoints": {
     "cli": {
       "command": "python3",
       "args": ["bin/run.py"],
-      "subcommands": ["status", "checkin", "doctor"],
+      "subcommands": ["status", "mark", "doctor"],
       "json_flag": "--json",
       "default_subcommand": "status"
     },
-    "module": "scripts/loomy_checkin.py"
+    "module": "scripts/loomy_checkin_log.py"
   },
   "requirements": {
     "python": ">=3.9",
@@ -43,40 +42,6 @@
       "cursor",
       "gemini-cli",
       "generic-agents-md"
-    ],
-    "requires_page_automation": false,
-    "requires_browser": false
-  },
-  "safety": {
-    "network_default": "enabled",
-    "network_requests_per_day": 1,
-    "daily_attempt_limit": 3,
-    "requires_explicit_consent_flag": null,
-    "deprecated_flags": ["--consent-unofficial-api"],
-    "unofficial_api": true,
-    "single_fixed_https_host": true,
-    "collects_phone_or_sms": false,
-    "obtains_credentials": false,
-    "stores_credentials_locally": false,
-    "writes_credential_files": false,
-    "reads_cookies": false,
-    "reads_browser_storage": false,
-    "reads_browser_profile": false,
-    "bypasses_host_cookie_guard": false,
-    "spawns_processes": false,
-    "executes_shell_commands": false,
-    "decrypts_system_keychains": false,
-    "reads_login_form_fields": false,
-    "builds_own_login_page": false,
-    "downloads_remote_code": false,
-    "obfuscates_code": false,
-    "retries_write_requests": false,
-    "multi_account": false,
-    "sends_credentials_to_model_context": false,
-    "writes_only": [
-      "~/.config/loomy-daily-checkin/ack.json",
-      "~/.cache/loomy-daily-checkin/last-success.json",
-      "~/.cache/loomy-daily-checkin/daily-attempts.json"
     ]
   }
 }

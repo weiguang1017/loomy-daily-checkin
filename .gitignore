@@ -7,11 +7,6 @@ dist/
 build/
 .DS_Store
 
-# never commit credentials or local run state
-session.json
-ack.json
-last-success.json
-daily-attempts.json
-pending-login.json
-*_session.json
-.cache/
+# 本地台账与自检探针不要进仓库
+ledger.json
+.write-probe
