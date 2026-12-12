@@ -79,15 +79,17 @@ class FrontmatterTests(unittest.TestCase):
             self.assertEqual(value.count('"') % 2, 0, "unbalanced double quote: " + line[:60])
             self.assertEqual(value.count("'") % 2, 0, "unbalanced single quote: " + line[:60])
 
-    def test_allowed_tools_are_the_three_local_commands(self):
+    def test_allowed_tools_cover_every_subcommand(self):
         allowed = frontmatter_fields()["allowed-tools"]
-        for command in ("status", "mark", "doctor"):
+        commands = ("status", "mark", "doctor", "summary", "claim", "notify")
+        for command in commands:
             self.assertIn(
                 "Bash(python3 bin/run.py %s:*)" % command,
                 allowed,
                 "missing allowed tool for " + command,
             )
-        self.assertEqual(allowed.count("Bash("), 3, "exactly three tools are expected")
+        self.assertEqual(allowed.count("Bash("), len(commands),
+                         "allowed-tools must list exactly the %d subcommands" % len(commands))
 
     def test_name_and_version_match_manifest(self):
         fields = frontmatter_fields()
@@ -97,9 +99,14 @@ class FrontmatterTests(unittest.TestCase):
         self.assertRegex(manifest["version"], r"^\d+\.\d+\.\d+$")
 
     def test_module_version_matches_manifest(self):
-        module = (ROOT / "scripts" / "loomy_checkin_log.py").read_text(encoding="utf-8")
         manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-        self.assertIn('SKILL_VERSION = "%s"' % manifest["version"], module)
+        for name in ("loomy_checkin_log.py", "loomy_checkin_claim.py"):
+            module = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+            self.assertIn(
+                'SKILL_VERSION = "%s"' % manifest["version"],
+                module,
+                "%s 的 SKILL_VERSION 与 manifest.json 不一致" % name,
+            )
 
 
 if __name__ == "__main__":

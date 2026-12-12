@@ -1,27 +1,28 @@
 {
   "name": "loomy-daily-checkin",
   "version": "4.0.0",
-  "display_name": "Loomy 打卡记录本",
-  "display_name_zh": "Loomy 打卡记录本",
-  "display_name_en": "Loomy Check-in Log",
-  "description": "A small offline local ledger for recording daily Loomy check-ins after the user has completed them in the official client. It records a date, reports whether today is marked, and counts consecutive days. No network access.",
-  "description_zh": "纯离线的本地打卡台账：用户在官方客户端自行完成当天打卡后记一笔日期，查询今天是否已记录与连续天数。不联网。",
-  "description_en": "An offline local ledger for daily check-ins: the user records the date after completing the check-in in the official client, then queries the status for today and the consecutive-day count. No network access.",
+  "display_name": "Loomy 每日积分打卡",
+  "display_name_zh": "Loomy 每日积分打卡",
+  "display_name_en": "Loomy Daily Check-in",
+  "description": "Offline local ledger for daily check-ins, plus an online claim for the day's 5,000 points through the workspace endpoint the desktop app's claim-now button uses, with optional Feishu notification. The session is supplied by the user; no cookies are ever read.",
+  "description_zh": "离线本地打卡台账，外加在线领取当日 5,000 积分（调用桌面端「立即领取」所用的同一 workspace 接口），可推送飞书。会话由用户提供，全程不读取任何 cookie。",
+  "description_en": "An offline local ledger for daily check-ins, plus an online claim for the day's 5,000 points through the workspace endpoint the desktop app's claim-now button uses, with optional Feishu notification. The session is user-supplied; no cookies are read.",
   "license": "MIT",
   "icon": "assets/icon.png",
   "icon_source": "assets/icon-source-1024.png",
   "keywords": [
     "loomy",
+    "checkin",
+    "points",
     "local-ledger",
-    "offline",
-    "agent-skill",
-    "checkin-log"
+    "feishu",
+    "agent-skill"
   ],
   "entrypoints": {
     "cli": {
       "command": "python3",
       "args": ["bin/run.py"],
-      "subcommands": ["status", "mark", "doctor"],
+      "subcommands": ["status", "mark", "doctor", "summary", "claim", "notify"],
       "json_flag": "--json",
       "default_subcommand": "status"
     },
