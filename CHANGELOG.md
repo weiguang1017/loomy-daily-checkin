@@ -1,6 +1,8 @@
 # Changelog
 
-## 3.0.0 — 2026-12-11
+## 3.0.0 — 2026-12-11（2026-12-12 修正 frontmatter）
+
+> **2026-12-12 修正**：首次提交被平台以「SKILL.md frontmatter 无法解析（yaml: line 7: mapping values are not allowed in this context）」驳回。根因是 `description_en` 未加引号的值里含 `itself: no browser...` 这个「冒号+空格」，被 YAML 解析成新映射键。已给三条 description 加双引号，并用真实 YAML 解析器验证 10 个字段全部可解析；新增 `tests/test_frontmatter.py`（纯标准库，4 项）作为回归防护，防止字段缺失或同类语法错误再次发生。测试 90 → 94 项全绿。功能与版本号不变，仅修正可解析性。
 
 **BREAKING：移除全部"获取凭证"能力。** 技能不再读取浏览器登录数据、不启动子进程、不保存凭证文件；session 只从用户自己给的文件 / stdin / 环境变量读一次。
 
