@@ -1,4 +1,4 @@
-# AGENTS.md — Loomy 打卡记录本（v1.0.0）
+# AGENTS.md — Loomy 打卡记录本（v4.0.0）
 
 面向**通用 Agent 客户端**（Codex CLI、Cursor、Gemini CLI、Claude Code，以及任何读取 `AGENTS.md` 的宿主）。支持 Skill 协议的客户端请优先读 `SKILL.md`。
 

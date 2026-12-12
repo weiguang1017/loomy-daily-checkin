@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Loomy 打卡记录本 —— 纯本地的打卡台账（v1.0.0）。
+"""Loomy 打卡记录本 —— 纯本地的打卡台账（v4.0.0）。
 
 用户在官方客户端自行完成每日打卡后，用这个小工具在本地记一笔，
 随时可以查今天有没有记、以及已经连续记了多少天。
@@ -35,7 +35,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
-SKILL_VERSION = "1.0.0"
+SKILL_VERSION = "4.0.0"
 
 LEDGER_FILENAME = "ledger.json"
 LEDGER_SCHEMA = 1

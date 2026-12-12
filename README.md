@@ -11,8 +11,8 @@
 无需安装，也无需 `pip`。需要 Python ≥ 3.9（macOS / Linux / Windows 均可）。
 
 ```bash
-git clone <仓库地址> loomy-checkin-log
-cd loomy-checkin-log
+git clone <仓库地址> loomy-daily-checkin
+cd loomy-daily-checkin
 python3 bin/run.py doctor        # 自检 Python 版本与状态目录是否可写
 ```
 
@@ -58,7 +58,7 @@ $ python3 bin/run.py mark
 累计记录：12 天
 
 $ python3 bin/run.py status
-Loomy 打卡记录本 v1.0.0
+Loomy 打卡记录本 v4.0.0
 今天（2026-12-12）：已记录
 连续天数：3 天
 累计记录：12 天
@@ -77,7 +77,7 @@ python3 -m unittest discover -s tests
 ## 目录结构
 
 ```
-loomy-checkin-log/
+loomy-daily-checkin/
 ├── SKILL.md                     # Skill 协议客户端入口
 ├── AGENTS.md                    # 通用 Agent 入口
 ├── manifest.json                # 机器可读元数据

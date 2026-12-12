@@ -94,7 +94,7 @@ class FrontmatterTests(unittest.TestCase):
         manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(fields["name"].strip('"'), manifest["name"])
         self.assertEqual(fields["version"].strip('"'), manifest["version"])
-        self.assertEqual(manifest["version"], "1.0.0")
+        self.assertRegex(manifest["version"], r"^\d+\.\d+\.\d+$")
 
     def test_module_version_matches_manifest(self):
         module = (ROOT / "scripts" / "loomy_checkin_log.py").read_text(encoding="utf-8")

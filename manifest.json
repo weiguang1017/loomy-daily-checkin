@@ -1,6 +1,6 @@
 {
-  "name": "loomy-checkin-log",
-  "version": "1.0.0",
+  "name": "loomy-daily-checkin",
+  "version": "4.0.0",
   "display_name": "Loomy 打卡记录本",
   "display_name_zh": "Loomy 打卡记录本",
   "display_name_en": "Loomy Check-in Log",

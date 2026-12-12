@@ -1,6 +1,6 @@
 ---
-name: loomy-checkin-log
-version: 1.0.0
+name: loomy-daily-checkin
+version: 4.0.0
 display_name: Loomy 打卡记录本
 display_name_en: Loomy Check-in Log
 description: "A small offline local ledger for recording daily Loomy check-ins after the user has completed them in the official client. It records a date, reports whether today is marked, and counts consecutive days. It makes no network calls, creates no background jobs, and does not perform the check-in itself."
