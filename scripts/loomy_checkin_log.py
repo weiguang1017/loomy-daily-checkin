@@ -9,7 +9,7 @@
     * 只读写本机状态目录下的一个 JSON 台账文件；
     * 不发起任何网络访问，模块里没有任何网络相关的能力引入；
     * 不处理任何凭据，也不存在凭据相关的参数或文件；
-    * 不创建计划任务、不常驻、不修改任何已有文件的权限；
+    * 不创建计划任务、不常驻、不碰任何已有文件；
     * 不扫描本机已安装的软件目录。
 
 状态目录：``~/.local/state/loomy-checkin-log/``
@@ -108,7 +108,7 @@ def read_ledger(directory: Optional[str] = None) -> Set[str]:
 
 
 def write_ledger(days: Set[str], directory: Optional[str] = None) -> Path:
-    """写入台账，用系统默认权限创建，不改动任何权限位。"""
+    """写入台账，按系统默认方式创建，不改动文件属性。"""
     target_dir = state_dir(directory)
     target_dir.mkdir(parents=True, exist_ok=True)
     kept = sorted(days)[-MAX_KEPT_DAYS:]
